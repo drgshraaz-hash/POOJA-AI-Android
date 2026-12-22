@@ -9,14 +9,23 @@ enum class AiProvider(
     val models: List<String>
 ) {
     GEMINI(
-        label = "Gemini",
-        defaultModel = "gemini-2.5-flash",
-        models = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-1.5-flash")
+        label = "Google Gemini",
+        defaultModel = "gemini-helium",
+        models = listOf(
+            "gemini-helium",
+            "gemini-4-argon",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash",
+            "gemini-3.5-flash-lite"
+        )
     ),
     DEEPSEEK(
         label = "DeepSeek",
-        defaultModel = "deepseek-chat",
-        models = listOf("deepseek-chat", "deepseek-reasoner")
+        defaultModel = "deepseek-flash",
+        models = listOf(
+            "deepseek-flash",
+            "deepseek-v4-pro"
+        )
     ),
     CUSTOM(
         label = "Custom API",
@@ -91,8 +100,16 @@ class SettingsRepository(context: Context) {
     }
 
     fun getModel(provider: AiProvider): String {
-        val stored = prefs.getString("model_${provider.name.lowercase()}", null)
-        return if (stored.isNullOrBlank()) provider.defaultModel else stored
+        val prefKey = "model_${provider.name.lowercase()}"
+        val stored = prefs.getString(prefKey, null)
+        if (stored.isNullOrBlank()) return provider.defaultModel
+        // Migrate legacy/retired model IDs to the new official default.
+        // Other IDs are preserved so dynamically fetched Gemini models persist across restarts.
+        if (stored in LEGACY_MODEL_IDS) {
+            prefs.edit().putString(prefKey, provider.defaultModel).apply()
+            return provider.defaultModel
+        }
+        return stored
     }
 
     fun setModel(provider: AiProvider, model: String) {
@@ -158,6 +175,15 @@ class SettingsRepository(context: Context) {
         const val VOICE_FEMALE = "female"
         const val VOICE_MALE = "male"
         const val DEFAULT_CUSTOM_BASE_URL = "https://api.openai.com/v1"
+
+        private val LEGACY_MODEL_IDS = setOf(
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-2.0-flash",
+            "gemini-1.5-flash",
+            "deepseek-chat",
+            "deepseek-reasoner"
+        )
 
         private const val KEY_PROVIDER = "provider"
         private const val KEY_CUSTOM_BASE_URL = "custom_base_url"

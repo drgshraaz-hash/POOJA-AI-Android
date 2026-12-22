@@ -20,21 +20,27 @@ enum class ConnectionStatus {
     ERROR
 }
 
+data class ProviderUiState(
+    val provider: AiProvider,
+    val apiKey: String,
+    val model: String,
+    val customBaseUrl: String,
+    val availableModels: List<String>,
+    val connectionStatus: ConnectionStatus = ConnectionStatus.NOT_CONNECTED,
+    val statusMessage: String = "API Key सेव करें और Test Connection दबाएँ।",
+    val isTesting: Boolean = false,
+    val isFetchingModels: Boolean = false
+)
+
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = SettingsRepository(application)
     private val aiRepository = AiRepository()
 
-    var provider by mutableStateOf(repository.getProvider())
+    var activeProvider by mutableStateOf(repository.getProvider())
         private set
 
-    var apiKey by mutableStateOf(repository.getApiKey(repository.getProvider()))
-        private set
-
-    var model by mutableStateOf(repository.getModel(repository.getProvider()))
-        private set
-
-    var customBaseUrl by mutableStateOf(repository.getCustomBaseUrl())
+    var providerStates by mutableStateOf(createInitialStates())
         private set
 
     var personality by mutableStateOf(repository.getPersonality())
@@ -52,101 +58,226 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     var voiceOutputEnabled by mutableStateOf(repository.isVoiceOutputEnabled())
         private set
 
-    var connectionStatus by mutableStateOf(ConnectionStatus.NOT_CONNECTED)
-        private set
-
-    var statusMessage by mutableStateOf("API Key सेव करें और Test Connection दबाएँ।")
-        private set
-
-    var isTesting by mutableStateOf(false)
-        private set
-
-    fun selectProvider(newProvider: AiProvider) {
-        if (newProvider == provider) return
-        provider = newProvider
-        repository.setProvider(newProvider)
-        apiKey = repository.getApiKey(newProvider)
-        model = repository.getModel(newProvider)
-        resetStatus("Not Connected — API Key सेव करके Test Connection दबाएँ।")
-    }
-
-    fun updateApiKeyInput(value: String) {
-        apiKey = value
-        if (connectionStatus == ConnectionStatus.CONNECTED || connectionStatus == ConnectionStatus.ERROR) {
-            resetStatus("API Key बदली है — Save करके Test Connection दबाएँ।")
+    private fun createInitialStates(): Map<AiProvider, ProviderUiState> {
+        return AiProvider.values().associateWith { provider ->
+            ProviderUiState(
+                provider = provider,
+                apiKey = repository.getApiKey(provider),
+                model = repository.getModel(provider),
+                customBaseUrl = repository.getCustomBaseUrl(),
+                availableModels = provider.models
+            )
         }
     }
 
-    fun saveApiKey() {
-        val trimmed = apiKey.trim()
+    fun stateFor(provider: AiProvider): ProviderUiState {
+        return providerStates[provider] ?: ProviderUiState(
+            provider = provider,
+            apiKey = repository.getApiKey(provider),
+            model = repository.getModel(provider),
+            customBaseUrl = repository.getCustomBaseUrl(),
+            availableModels = provider.models
+        )
+    }
+
+    private fun updateProviderState(
+        provider: AiProvider,
+        transform: (ProviderUiState) -> ProviderUiState
+    ) {
+        val current = providerStates[provider] ?: return
+        providerStates = providerStates + (provider to transform(current))
+    }
+
+    fun activateProvider(provider: AiProvider) {
+        if (activeProvider == provider) return
+        activeProvider = provider
+        repository.setProvider(provider)
+    }
+
+    fun saveApiKey(provider: AiProvider) {
+        val state = stateFor(provider)
+        val trimmed = state.apiKey.trim()
         if (trimmed.isBlank()) {
-            connectionStatus = ConnectionStatus.ERROR
-            statusMessage = "API Key खाली है। कृपया पहले API Key डालें।"
+            updateProviderState(provider) {
+                it.copy(
+                    connectionStatus = ConnectionStatus.ERROR,
+                    statusMessage = "API Key खाली है। कृपया पहले API Key डालें।"
+                )
+            }
             return
         }
-        apiKey = trimmed
         repository.saveApiKey(provider, trimmed)
-        resetStatus("API Key सुरक्षित सेव हो गई (Keystore Encrypted) • अब Test Connection दबाएँ।")
+        updateProviderState(provider) {
+            it.copy(
+                apiKey = trimmed,
+                connectionStatus = ConnectionStatus.NOT_CONNECTED,
+                statusMessage = "API Key सुरक्षित सेव हो गई (Keystore Encrypted) • अब Test Connection दबाएँ।"
+            )
+        }
     }
 
-    fun removeApiKey() {
+    fun removeApiKey(provider: AiProvider) {
         repository.removeApiKey(provider)
-        apiKey = ""
-        resetStatus("API Key हटा दी गई।")
+        updateProviderState(provider) {
+            it.copy(
+                apiKey = "",
+                connectionStatus = ConnectionStatus.NOT_CONNECTED,
+                statusMessage = "API Key हटा दी गई।"
+            )
+        }
+    }
+
+    fun updateApiKeyInput(provider: AiProvider, value: String) {
+        updateProviderState(provider) { state ->
+            if (state.apiKey == value) return@updateProviderState state
+            val wasResolved = state.connectionStatus == ConnectionStatus.CONNECTED ||
+                state.connectionStatus == ConnectionStatus.ERROR
+            state.copy(
+                apiKey = value,
+                connectionStatus = if (wasResolved) ConnectionStatus.NOT_CONNECTED else state.connectionStatus,
+                statusMessage = if (wasResolved) "API Key बदली है — Save करके Test Connection दबाएँ।" else state.statusMessage
+            )
+        }
     }
 
     fun updateCustomBaseUrl(value: String) {
-        customBaseUrl = value
         repository.setCustomBaseUrl(value)
-        if (connectionStatus == ConnectionStatus.CONNECTED) {
-            resetStatus("Base URL बदला — फिर से Test Connection दबाएँ।")
+        updateProviderState(AiProvider.CUSTOM) { state ->
+            val wasConnected = state.connectionStatus == ConnectionStatus.CONNECTED
+            state.copy(
+                customBaseUrl = value,
+                connectionStatus = if (wasConnected) ConnectionStatus.NOT_CONNECTED else state.connectionStatus,
+                statusMessage = if (wasConnected) "Base URL बदला — फिर से Test Connection दबाएँ।" else state.statusMessage
+            )
         }
     }
 
-    fun updateModel(value: String) {
-        model = value
-        repository.setModel(provider, value)
-        if (connectionStatus == ConnectionStatus.CONNECTED) {
-            resetStatus("Model बदला — फिर से Test Connection दबाएँ।")
+    fun updateModel(provider: AiProvider, value: String) {
+        val trimmed = value.trim()
+        repository.setModel(provider, trimmed)
+        updateProviderState(provider) { state ->
+            val wasConnected = state.connectionStatus == ConnectionStatus.CONNECTED
+            state.copy(
+                model = trimmed,
+                connectionStatus = if (wasConnected) ConnectionStatus.NOT_CONNECTED else state.connectionStatus,
+                statusMessage = if (wasConnected) "Model बदला — फिर से Test Connection दबाएँ।" else state.statusMessage
+            )
         }
     }
 
-    fun testConnection() {
-        val trimmedKey = apiKey.trim()
+    fun testConnection(provider: AiProvider) {
+        val state = stateFor(provider)
+        val trimmedKey = state.apiKey.trim()
         if (trimmedKey.isBlank()) {
-            connectionStatus = ConnectionStatus.ERROR
-            statusMessage = "API Key खाली है। कृपया पहले API Key डालें और Save करें।"
+            updateProviderState(provider) {
+                it.copy(
+                    connectionStatus = ConnectionStatus.ERROR,
+                    statusMessage = "API Key खाली है। कृपया पहले API Key डालें और Save करें।"
+                )
+            }
             return
         }
-        if (isTesting) return
+        if (state.isTesting) return
+        val savedKey = repository.getApiKey(provider).trim()
+        if (savedKey != trimmedKey) {
+            updateProviderState(provider) {
+                it.copy(
+                    connectionStatus = ConnectionStatus.ERROR,
+                    statusMessage = "पहले Save API Key दबाएँ, फिर Test Connection करें।"
+                )
+            }
+            return
+        }
         if (provider == AiProvider.CUSTOM) {
-            val base = customBaseUrl.trim()
+            val base = state.customBaseUrl.trim()
             if (base.isBlank() || (!base.startsWith("http://") && !base.startsWith("https://"))) {
-                connectionStatus = ConnectionStatus.ERROR
-                statusMessage = "Base URL सही नहीं है (http:// या https:// से शुरू होना चाहिए)।"
+                updateProviderState(provider) {
+                    it.copy(
+                        connectionStatus = ConnectionStatus.ERROR,
+                        statusMessage = "Base URL सही नहीं है (http:// या https:// से शुरू होना चाहिए)।"
+                    )
+                }
                 return
             }
         }
         val config = ApiConfig(
             provider = provider,
             apiKey = trimmedKey,
-            model = model.trim(),
-            customBaseUrl = customBaseUrl.trim()
+            model = state.model.trim(),
+            customBaseUrl = state.customBaseUrl.trim()
         )
-        isTesting = true
-        connectionStatus = ConnectionStatus.TESTING
-        statusMessage = "API से कनेक्ट हो रहा है..."
+        updateProviderState(provider) {
+            it.copy(
+                isTesting = true,
+                connectionStatus = ConnectionStatus.TESTING,
+                statusMessage = "API से कनेक्ट हो रहा है..."
+            )
+        }
         viewModelScope.launch {
             val result = aiRepository.testConnection(config)
-            isTesting = false
             result.fold(
                 onSuccess = { message ->
-                    connectionStatus = ConnectionStatus.CONNECTED
-                    statusMessage = message
+                    updateProviderState(provider) {
+                        it.copy(
+                            isTesting = false,
+                            connectionStatus = ConnectionStatus.CONNECTED,
+                            statusMessage = message
+                        )
+                    }
                 },
                 onFailure = { error ->
-                    connectionStatus = ConnectionStatus.ERROR
-                    statusMessage = error.localizedMessage ?: "Connection failed"
+                    updateProviderState(provider) {
+                        it.copy(
+                            isTesting = false,
+                            connectionStatus = ConnectionStatus.ERROR,
+                            statusMessage = error.localizedMessage ?: "Connection failed"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun fetchGeminiModels() {
+        val provider = AiProvider.GEMINI
+        val state = stateFor(provider)
+        val key = state.apiKey.trim()
+        if (key.isBlank()) {
+            updateProviderState(provider) {
+                it.copy(
+                    connectionStatus = ConnectionStatus.ERROR,
+                    statusMessage = "Models लाने के लिए पहले Gemini API Key डालें।"
+                )
+            }
+            return
+        }
+        if (state.isFetchingModels) return
+        updateProviderState(provider) { it.copy(isFetchingModels = true) }
+        viewModelScope.launch {
+            val result = aiRepository.fetchGeminiModels(key)
+            result.fold(
+                onSuccess = { models ->
+                    updateProviderState(provider) { current ->
+                        val currentInList = current.model in models
+                        current.copy(
+                            availableModels = models,
+                            isFetchingModels = false,
+                            statusMessage = if (currentInList) {
+                                "उपलब्ध Gemini Models लोड हो गए (${models.size})।"
+                            } else {
+                                "Models लोड हुए, लेकिन '${current.model}' उपलब्ध सूची में नहीं है। कृपया Model चुनें।"
+                            }
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    updateProviderState(provider) {
+                        it.copy(
+                            isFetchingModels = false,
+                            connectionStatus = ConnectionStatus.ERROR,
+                            statusMessage = error.localizedMessage ?: "Gemini Models लोड नहीं हो सके।"
+                        )
+                    }
                 }
             )
         }
@@ -175,11 +306,5 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun updateVoiceOutputEnabled(enabled: Boolean) {
         voiceOutputEnabled = enabled
         repository.setVoiceOutputEnabled(enabled)
-    }
-
-    private fun resetStatus(message: String) {
-        connectionStatus = ConnectionStatus.NOT_CONNECTED
-        statusMessage = message
-        isTesting = false
     }
 }

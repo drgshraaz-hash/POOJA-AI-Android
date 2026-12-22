@@ -2,19 +2,18 @@ package com.pooja.ai.data.repository
 
 import com.pooja.ai.data.remote.*
 import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import java.util.concurrent.TimeUnit
 
-class GeminiRepository(private val apiKey: String) {
+class GeminiRepository(
+    private val apiKey: String,
+    private val model: String = "gemini-helium"
+) {
 
     private val api: GeminiApiService by lazy {
-        val logging = HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BODY
-        }
+        // No HTTP body/URL logging here: the API key travels in the request URL.
         val client = OkHttpClient.Builder()
-            .addInterceptor(logging)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
@@ -44,7 +43,7 @@ class GeminiRepository(private val apiKey: String) {
                 )
             )
 
-            val response = api.generateContent(apiKey, request)
+            val response = api.generateContent(model, apiKey, request)
             val reply = response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text
 
             if (!reply.isNullOrBlank()) {

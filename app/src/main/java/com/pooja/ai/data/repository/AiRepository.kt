@@ -16,8 +16,12 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
- * Provider-agnostic AI client supporting Gemini, DeepSeek and any
+ * Provider-agnostic AI client supporting Google Gemini, DeepSeek and any
  * OpenAI-compatible Custom API. API keys are never logged.
+ *
+ * - The exact selected model is always used in requests; no silent fallback.
+ * - HTTP 429 (rate limit) is retried at most once with a short delay.
+ * - Gemini model list can be fetched dynamically from the official API.
  */
 class AiRepository {
 
@@ -50,37 +54,82 @@ class AiRepository {
             return@withContext Result.failure(Exception(validationError))
         }
         try {
-            val url = when (config.provider) {
-                AiProvider.GEMINI ->
-                    "$GEMINI_BASE/v1beta/models?key=${URLEncoder.encode(config.apiKey, "UTF-8")}"
-                AiProvider.DEEPSEEK -> "$DEEPSEEK_BASE/models"
-                AiProvider.CUSTOM -> "${normalizedCustomBase(config)}/models"
-            }
+            val url = modelsUrl(config)
             val builder = Request.Builder().url(url).get()
             if (config.provider != AiProvider.GEMINI) {
                 builder.header("Authorization", "Bearer ${config.apiKey}")
             }
-            client.newCall(builder.build()).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (response.isSuccessful) {
-                    val count = countModels(body)
-                    val message = if (count > 0) "Connected • $count models उपलब्ध" else "Connected"
-                    Result.success(message)
-                } else {
-                    Result.failure(
-                        Exception(
-                            friendlyHttpError(
-                                response.code,
-                                extractApiErrorMessage(body),
-                                config.apiKey
-                            )
+            val (code, body) = executeWithRateLimitRetry(builder.build())
+            if (code !in 200..299) {
+                return@withContext Result.failure(
+                    Exception(
+                        friendlyHttpError(
+                            code,
+                            extractApiErrorMessage(body),
+                            config.apiKey,
+                            config.model
                         )
                     )
-                }
+                )
             }
+            val models = when (config.provider) {
+                AiProvider.GEMINI -> parseGeminiModels(body)
+                AiProvider.DEEPSEEK, AiProvider.CUSTOM -> parseOpenAiModels(body)
+            }
+            // Verify the selected model is actually available; never silently fall back.
+            if (config.provider != AiProvider.CUSTOM &&
+                config.model.isNotBlank() &&
+                models.isNotEmpty() &&
+                config.model !in models
+            ) {
+                return@withContext Result.failure(
+                    Exception(
+                        "Model '${config.model}' आपके API Key/Account पर उपलब्ध नहीं है। " +
+                            "कृपया Settings में उपलब्ध Model चुनें।"
+                    )
+                )
+            }
+            val message = if (models.isNotEmpty()) {
+                "Connected • ${models.size} models उपलब्ध"
+            } else {
+                "Connected"
+            }
+            Result.success(message)
         } catch (e: Exception) {
             Result.failure(Exception("नेटवर्क त्रुटि: API सर्वर से संपर्क नहीं हो सका। इंटरनेट कनेक्शन जाँचें।"))
         }
+    }
+
+    /** Dynamically fetch Gemini models that support generateContent for the given key. */
+    suspend fun fetchGeminiModels(apiKey: String): Result<List<String>> = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) {
+            return@withContext Result.failure(Exception("Models लाने के लिए पहले Gemini API Key डालें।"))
+        }
+        try {
+            val url = "$GEMINI_BASE/v1beta/models?pageSize=1000&key=${URLEncoder.encode(apiKey, "UTF-8")}"
+            val request = Request.Builder().url(url).get().build()
+            val (code, body) = executeWithRateLimitRetry(request)
+            if (code !in 200..299) {
+                return@withContext Result.failure(
+                    Exception(friendlyHttpError(code, extractApiErrorMessage(body), apiKey, ""))
+                )
+            }
+            val models = parseGeminiModels(body)
+            if (models.isEmpty()) {
+                Result.failure(Exception("Gemini API से कोई उपलब्ध Model नहीं मिला।"))
+            } else {
+                Result.success(models)
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception("नेटवर्क त्रुटि: Gemini Models लोड नहीं हो सके। इंटरनेट कनेक्शन जाँचें।"))
+        }
+    }
+
+    private fun modelsUrl(config: ApiConfig): String = when (config.provider) {
+        AiProvider.GEMINI ->
+            "$GEMINI_BASE/v1beta/models?pageSize=1000&key=${URLEncoder.encode(config.apiKey, "UTF-8")}"
+        AiProvider.DEEPSEEK -> "$DEEPSEEK_BASE/models"
+        AiProvider.CUSTOM -> "${normalizedCustomBase(config)}/models"
     }
 
     private fun callGemini(
@@ -111,31 +160,30 @@ class AiRepository {
                 .url(url)
                 .post(payload.toString().toRequestBody(jsonType))
                 .build()
-            client.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return Result.failure(
-                        Exception(
-                            friendlyHttpError(
-                                response.code,
-                                extractApiErrorMessage(body),
-                                config.apiKey
-                            )
+            val (code, body) = executeWithRateLimitRetry(request)
+            if (code !in 200..299) {
+                return Result.failure(
+                    Exception(
+                        friendlyHttpError(
+                            code,
+                            extractApiErrorMessage(body),
+                            config.apiKey,
+                            config.model
                         )
                     )
-                }
-                val root = JsonParser().parse(body).asJsonObject
-                val reply = root.getAsJsonArray("candidates")
-                    ?.firstOrNull()?.asJsonObject
-                    ?.getAsJsonObject("content")
-                    ?.getAsJsonArray("parts")
-                    ?.firstOrNull()?.asJsonObject
-                    ?.get("text")?.asString
-                if (reply.isNullOrBlank()) {
-                    Result.failure(Exception("AI से कोई जवाब नहीं मिला। कृपया Model या API Key जाँचें।"))
-                } else {
-                    Result.success(reply)
-                }
+                )
+            }
+            val root = JsonParser().parse(body).asJsonObject
+            val reply = root.getAsJsonArray("candidates")
+                ?.firstOrNull()?.asJsonObject
+                ?.getAsJsonObject("content")
+                ?.getAsJsonArray("parts")
+                ?.firstOrNull()?.asJsonObject
+                ?.get("text")?.asString
+            if (reply.isNullOrBlank()) {
+                Result.failure(Exception("AI से कोई जवाब नहीं मिला। कृपया Model या API Key जाँचें।"))
+            } else {
+                Result.success(reply)
             }
         } catch (e: Exception) {
             Result.failure(Exception("नेटवर्क त्रुटि: API सर्वर से संपर्क नहीं हो सका। इंटरनेट कनेक्शन जाँचें।"))
@@ -171,32 +219,60 @@ class AiRepository {
                 .header("Authorization", "Bearer ${config.apiKey}")
                 .post(payload.toString().toRequestBody(jsonType))
                 .build()
-            client.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return Result.failure(
-                        Exception(
-                            friendlyHttpError(
-                                response.code,
-                                extractApiErrorMessage(body),
-                                config.apiKey
-                            )
+            val (code, body) = executeWithRateLimitRetry(request)
+            if (code !in 200..299) {
+                return Result.failure(
+                    Exception(
+                        friendlyHttpError(
+                            code,
+                            extractApiErrorMessage(body),
+                            config.apiKey,
+                            config.model
                         )
                     )
-                }
-                val root = JsonParser().parse(body).asJsonObject
-                val reply = root.getAsJsonArray("choices")
-                    ?.firstOrNull()?.asJsonObject
-                    ?.getAsJsonObject("message")
-                    ?.get("content")?.asString
-                if (reply.isNullOrBlank()) {
-                    Result.failure(Exception("AI से कोई जवाब नहीं मिला। कृपया Model या API Key जाँचें।"))
-                } else {
-                    Result.success(reply)
-                }
+                )
+            }
+            val root = JsonParser().parse(body).asJsonObject
+            val reply = root.getAsJsonArray("choices")
+                ?.firstOrNull()?.asJsonObject
+                ?.getAsJsonObject("message")
+                ?.get("content")?.asString
+            if (reply.isNullOrBlank()) {
+                Result.failure(Exception("AI से कोई जवाब नहीं मिला। कृपया Model या API Key जाँचें।"))
+            } else {
+                Result.success(reply)
             }
         } catch (e: Exception) {
             Result.failure(Exception("नेटवर्क त्रुटि: API सर्वर से संपर्क नहीं हो सका। इंटरनेट कनेक्शन जाँचें।"))
+        }
+    }
+
+    /**
+     * Executes a request and retries at most [maxRetries] times on HTTP 429
+     * with a short bounded backoff. Returns (statusCode, responseBody).
+     */
+    private fun executeWithRateLimitRetry(
+        request: Request,
+        maxRetries: Int = 1
+    ): Pair<Int, String> {
+        var attempt = 0
+        while (true) {
+            val result: Pair<Int, String>? = client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.code == 429 && attempt < maxRetries) {
+                    null
+                } else {
+                    response.code to body
+                }
+            }
+            if (result != null) return result
+            attempt++
+            try {
+                Thread.sleep(1500L * attempt)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return 429 to ""
+            }
         }
     }
 
@@ -229,6 +305,9 @@ class AiRepository {
         if (config.apiKey.isBlank()) {
             return "API Key खाली है। कृपया पहले API Key डालें।"
         }
+        if (config.model.isBlank()) {
+            return "API Model खाली है। कृपया Settings में Model चुनें।"
+        }
         if (config.provider == AiProvider.CUSTOM) {
             val base = config.customBaseUrl.trim()
             if (base.isBlank()) return "Custom API Base URL खाली है।"
@@ -239,14 +318,44 @@ class AiRepository {
         return null
     }
 
-    private fun countModels(body: String): Int {
+    private fun parseGeminiModels(body: String): List<String> {
         return try {
             val root = JsonParser().parse(body).asJsonObject
-            root.getAsJsonArray("data")?.size()
-                ?: root.getAsJsonArray("models")?.size()
-                ?: 0
+            val array = root.getAsJsonArray("models") ?: return emptyList()
+            val result = mutableListOf<String>()
+            for (element in array) {
+                if (!element.isJsonObject) continue
+                val obj = element.asJsonObject
+                val supportsGenerate = try {
+                    val methods = obj.getAsJsonArray("supportedGenerationMethods")
+                    methods == null || methods.any { it.asString == "generateContent" }
+                } catch (e: Exception) {
+                    false
+                }
+                if (!supportsGenerate) continue
+                val rawName = obj.get("name")?.asString ?: continue
+                val modelId = rawName.removePrefix("models/")
+                if (modelId.isNotBlank() && modelId !in result) result.add(modelId)
+            }
+            result
         } catch (e: Exception) {
-            0
+            emptyList()
+        }
+    }
+
+    private fun parseOpenAiModels(body: String): List<String> {
+        return try {
+            val root = JsonParser().parse(body).asJsonObject
+            val array = root.getAsJsonArray("data") ?: return emptyList()
+            val result = mutableListOf<String>()
+            for (element in array) {
+                if (!element.isJsonObject) continue
+                val id = element.asJsonObject.get("id")?.asString ?: continue
+                if (id.isNotBlank() && id !in result) result.add(id)
+            }
+            result
+        } catch (e: Exception) {
+            emptyList()
         }
     }
 
@@ -270,14 +379,26 @@ class AiRepository {
         }
     }
 
-    private fun friendlyHttpError(code: Int, message: String, apiKey: String): String {
+    private fun friendlyHttpError(code: Int, message: String, apiKey: String, model: String): String {
         val safeMessage = sanitize(message, apiKey).take(180)
+        val lowerMessage = safeMessage.lowercase()
+        val modelIssue = lowerMessage.contains("not found") ||
+            lowerMessage.contains("does not exist") ||
+            lowerMessage.contains("not supported") ||
+            lowerMessage.contains("not available") ||
+            lowerMessage.contains("unsupported model") ||
+            lowerMessage.contains("unknown model")
+        if ((code == 404 || (code == 400 && modelIssue)) && model.isNotBlank()) {
+            return "Model '$model' आपके API Key/Account पर उपलब्ध नहीं है या गलत है। " +
+                "कृपया Settings में दूसरा Model चुनें।" +
+                if (safeMessage.isBlank()) "" else " ($safeMessage)"
+        }
         val prefix = when (code) {
             400 -> "Bad Request"
             401 -> "Unauthorized (API Key गलत है)"
             403 -> "Forbidden (API Key या अनुमति की समस्या)"
             404 -> "Not Found (Model या URL गलत है)"
-            429 -> "Too Many Requests (Limit पूरी हुई)"
+            429 -> "Too Many Requests (Rate Limit — कृपया थोड़ी देर बाद प्रयास करें)"
             500, 502, 503 -> "Server Error"
             else -> "HTTP $code"
         }
