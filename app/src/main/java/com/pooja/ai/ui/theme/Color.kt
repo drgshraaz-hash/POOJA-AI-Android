@@ -4,27 +4,48 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 
-val LightPrimary = Color(0xFF0288D1)
-val LightSecondary = Color(0xFFB3E5FC)
-val LightBackground = Color(0xFFF0F8FF)
-val LightSurface = Color(0xFFFFFFFF)
-val LightOnPrimary = Color(0xFFFFFFFF)
-val LightOnSurface = Color(0xFF01579B)
+// Premium JARVIS / ULTRON inspired neon palette
+val NeonCyan = Color(0xFF00E5FF)
+val NeonBlue = Color(0xFF2979FF)
+val NeonPurple = Color(0xFF9C6BFF)
+val NeonGreen = Color(0xFF2EE6A8)
+val DeepNavy = Color(0xFF050816)
+val NavySurface = Color(0xFF0E1730)
+val NavyGlass = Color(0xFF0B1226)
+val IceWhite = Color(0xFFE6F1FF)
+val MutedBlue = Color(0xFF9DB4D8)
+val DangerRed = Color(0xFFFF5C7A)
 
 val LightColors = lightColorScheme(
-    primary = LightPrimary,
-    secondary = LightSecondary,
-    background = LightBackground,
-    surface = LightSurface,
-    onPrimary = LightOnPrimary,
-    onSurface = LightOnSurface
+    primary = Color(0xFF0066CC),
+    secondary = Color(0xFF6A4CE0),
+    tertiary = Color(0xFF0097B2),
+    background = Color(0xFFF2F7FF),
+    surface = Color(0xFFFFFFFF),
+    surfaceVariant = Color(0xFFE3EDFA),
+    onPrimary = Color(0xFFFFFFFF),
+    onSecondary = Color(0xFFFFFFFF),
+    onTertiary = Color(0xFFFFFFFF),
+    onBackground = Color(0xFF0A1930),
+    onSurface = Color(0xFF0A1930),
+    onSurfaceVariant = Color(0xFF3E5373),
+    outline = Color(0xFF7A8CA8),
+    error = Color(0xFFD32F4A)
 )
 
 val DarkColors = darkColorScheme(
-    primary = Color(0xFF81D4FA),
-    secondary = Color(0xFF0288D1),
-    background = Color(0xFF121212),
-    surface = Color(0xFF1E1E1E),
-    onPrimary = Color(0xFF000000),
-    onSurface = Color(0xFFFFFFFF)
+    primary = NeonCyan,
+    secondary = NeonBlue,
+    tertiary = NeonPurple,
+    background = DeepNavy,
+    surface = NavySurface,
+    surfaceVariant = Color(0xFF162247),
+    onPrimary = Color(0xFF00131A),
+    onSecondary = Color(0xFFFFFFFF),
+    onTertiary = Color(0xFFFFFFFF),
+    onBackground = IceWhite,
+    onSurface = IceWhite,
+    onSurfaceVariant = MutedBlue,
+    outline = Color(0xFF33456B),
+    error = DangerRed
 )

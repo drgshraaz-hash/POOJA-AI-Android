@@ -23,4 +23,8 @@ class MemoryRepository(private val memoryDao: MemoryDao) {
     fun getByCategory(category: String): Flow<List<MemoryEntity>> {
         return memoryDao.getMemoriesByCategory(category)
     }
+
+    suspend fun clearAllMemories() {
+        memoryDao.clearAllMemories()
+    }
 }

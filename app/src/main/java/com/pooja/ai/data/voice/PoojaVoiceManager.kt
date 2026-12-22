@@ -6,25 +6,24 @@ import android.speech.tts.Voice
 import java.util.Locale
 
 class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) -> Unit) {
+
     private var tts: TextToSpeech? = null
+    private var gender: String = "female"
+    private var speechRate: Float = 1.0f
+
     var isInitialized = false
         private set
 
     init {
         tts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                // Set Hindi as default locale
                 val hindiLocale = Locale("hi", "IN")
                 val result = tts?.setLanguage(hindiLocale)
-                
                 if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    // Fallback to English (India) or default English if Hindi voice data is missing
                     tts?.language = Locale("en", "IN")
                 }
-
-                // Try to select an Indian female voice if available
-                setIndianFemaleVoice()
-
+                applyPreferredVoice()
+                tts?.setSpeechRate(speechRate)
                 isInitialized = true
                 onInitStatus(true)
             } else {
@@ -34,22 +33,36 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
         }
     }
 
-    private fun setIndianFemaleVoice() {
+    /** gender: "female" (default Indian Female Hindi) or "male" */
+    fun configure(gender: String, speechRate: Float) {
+        this.gender = gender
+        this.speechRate = speechRate.coerceIn(0.5f, 2.0f)
+        if (isInitialized) {
+            applyPreferredVoice()
+            tts?.setSpeechRate(this.speechRate)
+        }
+    }
+
+    private fun applyPreferredVoice() {
         try {
             val voices: Set<Voice>? = tts?.voices
-            if (voices != null) {
-                val hindiFemaleVoice = voices.firstOrNull { 
-                    it.locale.language.contains("hi", ignoreCase = true) && 
-                    it.name.contains("female", ignoreCase = true) 
-                } ?: voices.firstOrNull { 
-                    it.locale.language.contains("hi", ignoreCase = true) 
-                } ?: voices.firstOrNull { 
-                    it.name.contains("female", ignoreCase = true) 
-                }
+            if (voices == null || voices.isEmpty()) return
+            val hindiVoices = voices.filter { it.locale.language.equals("hi", ignoreCase = true) }
+            val candidates = if (hindiVoices.isNotEmpty()) hindiVoices else voices.toList()
 
-                if (hindiFemaleVoice != null) {
-                    tts?.voice = hindiFemaleVoice
-                }
+            val preferred = if (gender.equals("male", ignoreCase = true)) {
+                candidates.firstOrNull {
+                    it.name.contains("male", ignoreCase = true) &&
+                        !it.name.contains("female", ignoreCase = true)
+                } ?: candidates.firstOrNull { it.locale.language.equals("hi", ignoreCase = true) }
+            } else {
+                candidates.firstOrNull {
+                    it.name.contains("female", ignoreCase = true)
+                } ?: candidates.firstOrNull { it.locale.language.equals("hi", ignoreCase = true) }
+            }
+
+            if (preferred != null) {
+                tts?.voice = preferred
             }
         } catch (e: Exception) {
             // Fallback to default voice if voice selection fails
@@ -67,11 +80,12 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
     }
 
     fun setSpeechRate(rate: Float) {
-        tts?.setSpeechRate(rate) // Normal is 1.0f
+        speechRate = rate.coerceIn(0.5f, 2.0f)
+        tts?.setSpeechRate(speechRate)
     }
 
     fun setPitch(pitch: Float) {
-        tts?.setPitch(pitch) // Normal is 1.0f for female voice softness
+        tts?.setPitch(pitch)
     }
 
     fun shutdown() {

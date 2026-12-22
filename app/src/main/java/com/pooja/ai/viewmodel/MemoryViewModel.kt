@@ -44,6 +44,12 @@ class MemoryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun clearAllMemories() {
+        viewModelScope.launch {
+            repository.clearAllMemories()
+        }
+    }
+
     fun updateSearchQuery(query: String) {
         searchQuery = query
         if (query.isBlank()) {

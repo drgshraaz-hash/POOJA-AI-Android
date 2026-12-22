@@ -1,82 +1,763 @@
 package com.pooja.ai.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.pooja.ai.viewmodel.AdditionalViewModel
+import com.pooja.ai.data.settings.AiProvider
+import com.pooja.ai.data.settings.Personality
+import com.pooja.ai.data.settings.SettingsRepository
+import com.pooja.ai.data.voice.PoojaVoiceManager
+import com.pooja.ai.ui.components.GlassCard
+import com.pooja.ai.ui.components.PremiumBackground
+import com.pooja.ai.ui.theme.DangerRed
+import com.pooja.ai.ui.theme.IceWhite
+import com.pooja.ai.ui.theme.MutedBlue
+import com.pooja.ai.ui.theme.NeonBlue
+import com.pooja.ai.ui.theme.NeonCyan
+import com.pooja.ai.ui.theme.NeonGreen
+import com.pooja.ai.viewmodel.ChatViewModel
+import com.pooja.ai.viewmodel.ConnectionStatus
+import com.pooja.ai.viewmodel.MemoryViewModel
+import com.pooja.ai.viewmodel.SettingsViewModel
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(viewModel: AdditionalViewModel = viewModel()) {
-    var selectedLanguage by remember { mutableStateOf("हिंदी (Hindi)") }
-    var selectedVoice by remember { mutableStateOf("Indian Female") }
-    var ttsSpeed by remember { mutableFloatStateOf(1.0f) }
-    var apiKeyInput by remember { mutableStateOf("") }
+fun SettingsScreen(
+    settingsViewModel: SettingsViewModel,
+    chatViewModel: ChatViewModel,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val memoryViewModel: MemoryViewModel = viewModel()
+    var showApiKey by remember { mutableStateOf(false) }
+    var modelExpanded by remember { mutableStateOf(false) }
+    var personalityExpanded by remember { mutableStateOf(false) }
+    var defaultModelExpanded by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf("") }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Text("सेटिंग्स (Settings)", style = MaterialTheme.typography.titleLarge)
+    var ttsReady by remember { mutableStateOf(false) }
+    var testManager by remember { mutableStateOf<PoojaVoiceManager?>(null) }
 
-        // Weather Widget Preview
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("लाइव मौसम (Open-Meteo)", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text("तापमान: ${viewModel.weatherTemp}", style = MaterialTheme.typography.bodyLarge)
+    DisposableEffect(context) {
+        lateinit var manager: PoojaVoiceManager
+        manager = PoojaVoiceManager(context) { success ->
+            if (success) {
+                manager.configure(settingsViewModel.voiceGender, settingsViewModel.speechRate)
+                testManager = manager
+                ttsReady = true
             }
         }
+        onDispose { manager.shutdown() }
+    }
 
-        // Voice settings
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("आवाज़ और भाषा (Voice & Language)", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(8.dp))
-                Text("वर्तमान भाषा: $selectedLanguage")
-                Text("चुनी गई आवाज़: $selectedVoice (Indian Female)")
-                Spacer(modifier = Modifier.height(8.dp))
-                Text("TTS स्पीड: ${String.format("%.1f", ttsSpeed)}x")
-                Slider(
-                    value = ttsSpeed,
-                    onValueChange = { ttsSpeed = it },
-                    valueRange = 0.5f..2.0f
-                )
-            }
-        }
+    BackHandler { onBack() }
 
-        // Gemini API Key Secure Setting
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
+    val statusColor = when (settingsViewModel.connectionStatus) {
+        ConnectionStatus.CONNECTED -> NeonGreen
+        ConnectionStatus.ERROR -> DangerRed
+        ConnectionStatus.TESTING -> Color(0xFFFFC857)
+        ConnectionStatus.NOT_CONNECTED -> Color(0xFF8A9BB8)
+    }
+    val statusLabel = when (settingsViewModel.connectionStatus) {
+        ConnectionStatus.CONNECTED -> "Connected"
+        ConnectionStatus.ERROR -> "Error"
+        ConnectionStatus.TESTING -> "Testing..."
+        ConnectionStatus.NOT_CONNECTED -> "Not Connected"
+    }
+
+    PremiumBackground {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("Gemini API Key सुरक्षा", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = apiKeyInput,
-                    onValueChange = { apiKeyInput = it },
-                    placeholder = { Text("API Key यहाँ सुरक्षित दर्ज करें...") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Button(onClick = { /* Save API Key securely */ }) {
-                    Text("API Key सेव करें")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x1F00E5FF))
+                        .border(1.dp, Color(0x5500E5FF), CircleShape)
+                ) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = NeonCyan)
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column {
+                    Text(
+                        text = "SETTINGS",
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 2.sp
+                    )
+                    Text(
+                        text = "POOJA AI कॉन्फ़िगरेशन",
+                        color = NeonCyan.copy(alpha = 0.75f),
+                        fontSize = 11.sp
+                    )
                 }
             }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // ---------------- API CONFIGURATION ----------------
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    SettingsSectionTitle(
+                        icon = Icons.Default.Tune,
+                        title = "API Configuration",
+                        subtitle = "AI Provider, API Key और Model"
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AiProvider.values().forEach { item ->
+                            SelectablePill(
+                                text = item.label,
+                                selected = settingsViewModel.provider == item,
+                                onClick = { settingsViewModel.selectProvider(item) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0x140B1226))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(statusColor)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = statusLabel,
+                                color = statusColor,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (settingsViewModel.statusMessage.isNotBlank()) {
+                                Text(
+                                    text = settingsViewModel.statusMessage,
+                                    color = Color(0xFFA9C1E0),
+                                    fontSize = 11.sp,
+                                    maxLines = 4
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    if (settingsViewModel.provider == AiProvider.CUSTOM) {
+                        OutlinedTextField(
+                            value = settingsViewModel.customBaseUrl,
+                            onValueChange = { settingsViewModel.setCustomBaseUrl(it) },
+                            label = { Text("API Base URL") },
+                            placeholder = { Text("https://api.openai.com/v1") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+
+                    OutlinedTextField(
+                        value = settingsViewModel.apiKey,
+                        onValueChange = { settingsViewModel.updateApiKeyInput(it) },
+                        label = { Text("API Key") },
+                        placeholder = { Text("API Key यहाँ डालें") },
+                        singleLine = true,
+                        visualTransformation = if (showApiKey) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showApiKey = !showApiKey }) {
+                                Icon(
+                                    imageVector = if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showApiKey) "Hide API Key" else "Show API Key",
+                                    tint = NeonCyan
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    if (settingsViewModel.provider == AiProvider.CUSTOM) {
+                        OutlinedTextField(
+                            value = settingsViewModel.model,
+                            onValueChange = { settingsViewModel.setModel(it) },
+                            label = { Text("API Model") },
+                            placeholder = { Text("gpt-4o-mini") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                    } else {
+                        ExposedDropdownMenuBox(
+                            expanded = modelExpanded,
+                            onExpandedChange = { modelExpanded = !modelExpanded }
+                        ) {
+                            OutlinedTextField(
+                                value = settingsViewModel.model,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("API Model") },
+                                trailingIcon = {
+                                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = modelExpanded)
+                                },
+                                modifier = Modifier
+                                    .menuAnchor()
+                                    .fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            ExposedDropdownMenu(
+                                expanded = modelExpanded,
+                                onDismissRequest = { modelExpanded = false }
+                            ) {
+                                settingsViewModel.provider.models.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text(option) },
+                                        onClick = {
+                                            settingsViewModel.setModel(option)
+                                            modelExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { settingsViewModel.saveApiKey() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp),
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NeonBlue,
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text("Save API Key", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { settingsViewModel.testConnection() },
+                            enabled = !settingsViewModel.isTesting,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp),
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF1B2A55),
+                                contentColor = NeonCyan
+                            )
+                        ) {
+                            if (settingsViewModel.isTesting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = NeonCyan
+                                )
+                            } else {
+                                Text("Test Connection", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    TextButton(
+                        onClick = { settingsViewModel.removeApiKey() },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = null,
+                            tint = DangerRed,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("API Key हटाएँ", color = DangerRed, fontSize = 12.sp)
+                    }
+                }
+
+                // ---------------- VOICE SETTINGS ----------------
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    SettingsSectionTitle(
+                        icon = Icons.Default.RecordVoiceOver,
+                        title = "Voice Settings",
+                        subtitle = "आवाज़, गति और Output"
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Voice Output",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (settingsViewModel.voiceOutputEnabled) {
+                                    "AI जवाब बोलकर सुनाएगी"
+                                } else {
+                                    "सिर्फ टेक्स्ट जवाब"
+                                },
+                                color = MutedBlue,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = settingsViewModel.voiceOutputEnabled,
+                            onCheckedChange = { settingsViewModel.setVoiceOutputEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = NeonBlue,
+                                uncheckedThumbColor = Color(0xFF9DB4D8),
+                                uncheckedTrackColor = Color(0xFF1B2A55)
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = "Voice Type",
+                        color = IceWhite,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SelectablePill(
+                            text = "Indian Female (Hindi)",
+                            selected = settingsViewModel.voiceGender == SettingsRepository.VOICE_FEMALE,
+                            onClick = { settingsViewModel.setVoiceGender(SettingsRepository.VOICE_FEMALE) },
+                            modifier = Modifier.weight(1.3f)
+                        )
+                        SelectablePill(
+                            text = "Male",
+                            selected = settingsViewModel.voiceGender == SettingsRepository.VOICE_MALE,
+                            onClick = { settingsViewModel.setVoiceGender(SettingsRepository.VOICE_MALE) },
+                            modifier = Modifier.weight(0.7f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text(
+                        text = "Speech Speed: ${String.format("%.1f", settingsViewModel.speechRate)}x",
+                        color = IceWhite,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Slider(
+                        value = settingsViewModel.speechRate,
+                        onValueChange = { settingsViewModel.setSpeechRate(it) },
+                        valueRange = 0.5f..2.0f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = NeonCyan,
+                            activeTrackColor = NeonBlue,
+                            inactiveTrackColor = Color(0x334A5A80)
+                        )
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            testManager?.configure(
+                                settingsViewModel.voiceGender,
+                                settingsViewModel.speechRate
+                            )
+                            testManager?.speak("नमस्ते! मैं पूजा हूँ। यह मेरी आवाज़ है।")
+                        },
+                        enabled = ttsReady,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, Color(0x6600E5FF)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonCyan)
+                    ) {
+                        Icon(
+                            Icons.Default.VolumeUp,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (ttsReady) "Voice Test" else "Voice इंजन लोड हो रहा है...",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                // ---------------- ADDITIONAL SETTINGS ----------------
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    SettingsSectionTitle(
+                        icon = Icons.Default.Build,
+                        title = "Additional Settings",
+                        subtitle = "Theme, Personality, Chat और Memory"
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text(
+                        text = "Theme",
+                        color = IceWhite,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SelectablePill(
+                            text = "Midnight",
+                            selected = settingsViewModel.themeMode == SettingsRepository.THEME_DARK,
+                            onClick = { settingsViewModel.setThemeMode(SettingsRepository.THEME_DARK) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SelectablePill(
+                            text = "Light",
+                            selected = settingsViewModel.themeMode == SettingsRepository.THEME_LIGHT,
+                            onClick = { settingsViewModel.setThemeMode(SettingsRepository.THEME_LIGHT) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SelectablePill(
+                            text = "System",
+                            selected = settingsViewModel.themeMode == SettingsRepository.THEME_SYSTEM,
+                            onClick = { settingsViewModel.setThemeMode(SettingsRepository.THEME_SYSTEM) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    ExposedDropdownMenuBox(
+                        expanded = personalityExpanded,
+                        onExpandedChange = { personalityExpanded = !personalityExpanded }
+                    ) {
+                        OutlinedTextField(
+                            value = settingsViewModel.personality.title,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("AI Personality") },
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = personalityExpanded)
+                            },
+                            modifier = Modifier
+                                .menuAnchor()
+                                .fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        ExposedDropdownMenu(
+                            expanded = personalityExpanded,
+                            onDismissRequest = { personalityExpanded = false }
+                        ) {
+                            Personality.values().forEach { item ->
+                                DropdownMenuItem(
+                                    text = { Text(item.title) },
+                                    onClick = {
+                                        settingsViewModel.setPersonality(item)
+                                        personalityExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    if (settingsViewModel.provider == AiProvider.CUSTOM) {
+                        OutlinedTextField(
+                            value = settingsViewModel.model,
+                            onValueChange = { settingsViewModel.setModel(it) },
+                            label = { Text("Default AI Model") },
+                            placeholder = { Text("gpt-4o-mini") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                    } else {
+                        ExposedDropdownMenuBox(
+                            expanded = defaultModelExpanded,
+                            onExpandedChange = { defaultModelExpanded = !defaultModelExpanded }
+                        ) {
+                            OutlinedTextField(
+                                value = settingsViewModel.model,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Default AI Model") },
+                                trailingIcon = {
+                                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = defaultModelExpanded)
+                                },
+                                modifier = Modifier
+                                    .menuAnchor()
+                                    .fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            ExposedDropdownMenu(
+                                expanded = defaultModelExpanded,
+                                onDismissRequest = { defaultModelExpanded = false }
+                            ) {
+                                settingsViewModel.provider.models.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text(option) },
+                                        onClick = {
+                                            settingsViewModel.setModel(option)
+                                            defaultModelExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    OutlinedButton(
+                        onClick = {
+                            chatViewModel.clearHistory()
+                            feedback = "चैट इतिहास साफ़ हो गया।"
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, Color(0x66FF5C7A)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerRed)
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteSweep,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Clear Chat History", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Memory Settings",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${memoryViewModel.memories.size} यादें सेव हैं",
+                                color = MutedBlue,
+                                fontSize = 11.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                memoryViewModel.clearAllMemories()
+                                feedback = "सभी यादें साफ़ हो गईं।"
+                            },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, Color(0x55FF5C7A)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerRed),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text("Clear Memories", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                // ---------------- APP INFO ----------------
+                GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 16.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0x2600E5FF)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Star,
+                                contentDescription = null,
+                                tint = NeonCyan,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "POOJA AI",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.sp
+                            )
+                            val versionName = remember {
+                                try {
+                                    context.packageManager
+                                        .getPackageInfo(context.packageName, 0)
+                                        .versionName ?: "2.0.0"
+                                } catch (e: Exception) {
+                                    "2.0.0"
+                                }
+                            }
+                            Text(
+                                text = "Version $versionName • Premium AI Assistant",
+                                color = MutedBlue,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+
+                if (feedback.isNotBlank()) {
+                    Text(
+                        text = feedback,
+                        color = NeonGreen,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+            }
         }
+    }
+}
+
+@Composable
+private fun SettingsSectionTitle(
+    icon: ImageVector,
+    title: String,
+    subtitle: String
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0x2600E5FF)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = NeonCyan,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Column {
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = subtitle,
+                color = Color(0xFF8FA6C9),
+                fontSize = 11.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectablePill(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) Color(0x3300E5FF) else Color(0x140B1226))
+            .border(1.dp, if (selected) NeonCyan else Color(0x33FFFFFF), shape)
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = if (selected) NeonCyan else Color(0xFF9DB4D8),
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1
+        )
     }
 }

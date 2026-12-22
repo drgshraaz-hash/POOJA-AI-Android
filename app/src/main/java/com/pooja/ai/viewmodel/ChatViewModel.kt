@@ -1,11 +1,13 @@
 package com.pooja.ai.viewmodel
 
+import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.pooja.ai.data.repository.GeminiRepository
+import com.pooja.ai.data.repository.AiRepository
+import com.pooja.ai.data.settings.SettingsRepository
 import kotlinx.coroutines.launch
 
 data class ChatMessage(
@@ -13,12 +15,12 @@ data class ChatMessage(
     val isUser: Boolean
 )
 
-class ChatViewModel : ViewModel() {
-    // API key should ideally be read from BuildConfig populated from local.properties
-    // For demo/setup purposes, placeholder is used. User will provide real key in local.properties.
-    private val repository = GeminiRepository(apiKey = "YOUR_GEMINI_API_KEY")
+class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
-    var messages = mutableStateOf(listOf<ChatMessage>())
+    private val aiRepository = AiRepository()
+    private val settingsRepository = SettingsRepository(application)
+
+    var messages by mutableStateOf(listOf<ChatMessage>())
         private set
 
     var isLoading by mutableStateOf(false)
@@ -36,7 +38,9 @@ class ChatViewModel : ViewModel() {
         errorMessage = null
 
         viewModelScope.launch {
-            val result = repository.getPoojaResponse(userPrompt)
+            val config = settingsRepository.currentConfig()
+            val personality = settingsRepository.getPersonality()
+            val result = aiRepository.sendMessage(config, personality, userPrompt)
             isLoading = false
             result.fold(
                 onSuccess = { reply ->
@@ -52,5 +56,10 @@ class ChatViewModel : ViewModel() {
                 }
             )
         }
+    }
+
+    fun clearHistory() {
+        messages.value = emptyList()
+        errorMessage = null
     }
 }
