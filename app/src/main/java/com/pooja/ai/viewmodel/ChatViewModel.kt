@@ -20,7 +20,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val aiRepository = AiRepository()
     private val settingsRepository = SettingsRepository(application)
 
-    var messages by mutableStateOf(listOf<ChatMessage>())
+    var messages = mutableStateOf(listOf<ChatMessage>())
         private set
 
     var isLoading by mutableStateOf(false)
