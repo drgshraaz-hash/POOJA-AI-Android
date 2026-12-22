@@ -31,6 +31,7 @@ import com.pooja.ai.data.settings.Personality
 import com.pooja.ai.data.settings.SettingsRepository
 import com.pooja.ai.data.voice.PoojaVoiceManager
 import com.pooja.ai.ui.components.GlassCard
+import com.pooja.ai.ui.components.isDarkPremiumTheme
 import com.pooja.ai.ui.components.PremiumBackground
 import com.pooja.ai.ui.theme.DangerRed
 import com.pooja.ai.ui.theme.IceWhite
@@ -76,10 +77,10 @@ fun SettingsScreen(
     BackHandler { onBack() }
 
     val statusColor = when (settingsViewModel.connectionStatus) {
-        ConnectionStatus.CONNECTED -> NeonGreen
-        ConnectionStatus.ERROR -> DangerRed
-        ConnectionStatus.TESTING -> Color(0xFFFFC857)
-        ConnectionStatus.NOT_CONNECTED -> Color(0xFF8A9BB8)
+        ConnectionStatus.CONNECTED -> if (isDarkPremiumTheme()) NeonGreen else Color(0xFF0B8F63)
+        ConnectionStatus.ERROR -> MaterialTheme.colorScheme.error
+        ConnectionStatus.TESTING -> if (isDarkPremiumTheme()) Color(0xFFFFC857) else Color(0xFFB7791F)
+        ConnectionStatus.NOT_CONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val statusLabel = when (settingsViewModel.connectionStatus) {
         ConnectionStatus.CONNECTED -> "Connected"
@@ -105,23 +106,23 @@ fun SettingsScreen(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(Color(0x1F00E5FF))
-                        .border(1.dp, Color(0x5500E5FF), CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), CircleShape)
                 ) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = NeonCyan)
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(modifier = Modifier.width(14.dp))
                 Column {
                     Text(
                         text = "SETTINGS",
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onBackground,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 2.sp
                     )
                     Text(
                         text = "POOJA AI कॉन्फ़िगरेशन",
-                        color = NeonCyan.copy(alpha = 0.75f),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                         fontSize = 11.sp
                     )
                 }
@@ -165,7 +166,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0x140B1226))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Box(
@@ -185,7 +186,7 @@ fun SettingsScreen(
                             if (settingsViewModel.statusMessage.isNotBlank()) {
                                 Text(
                                     text = settingsViewModel.statusMessage,
-                                    color = Color(0xFFA9C1E0),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 11.sp,
                                     maxLines = 4
                                 )
@@ -224,7 +225,7 @@ fun SettingsScreen(
                                 Icon(
                                     imageVector = if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                     contentDescription = if (showApiKey) "Hide API Key" else "Show API Key",
-                                    tint = NeonCyan
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             }
                         },
@@ -293,8 +294,8 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(50),
                             contentPadding = PaddingValues(horizontal = 8.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = NeonBlue,
-                                contentColor = Color.White
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             )
                         ) {
                             Text("Save API Key", fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -308,15 +309,15 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(50),
                             contentPadding = PaddingValues(horizontal = 8.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF1B2A55),
-                                contentColor = NeonCyan
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = MaterialTheme.colorScheme.primary
                             )
                         ) {
                             if (settingsViewModel.isTesting) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp,
-                                    color = NeonCyan
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             } else {
                                 Text("Test Connection", fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -333,11 +334,11 @@ fun SettingsScreen(
                         Icon(
                             Icons.Default.Delete,
                             contentDescription = null,
-                            tint = DangerRed,
+                            tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("API Key हटाएँ", color = DangerRed, fontSize = 12.sp)
+                        Text("API Key हटाएँ", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                     }
                 }
 
@@ -357,7 +358,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Voice Output",
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onBackground,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -367,7 +368,7 @@ fun SettingsScreen(
                                 } else {
                                     "सिर्फ टेक्स्ट जवाब"
                                 },
-                                color = MutedBlue,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 11.sp
                             )
                         }
@@ -376,9 +377,9 @@ fun SettingsScreen(
                             onCheckedChange = { settingsViewModel.updateVoiceOutputEnabled(it) },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
-                                checkedTrackColor = NeonBlue,
-                                uncheckedThumbColor = Color(0xFF9DB4D8),
-                                uncheckedTrackColor = Color(0xFF1B2A55)
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant
                             )
                         )
                     }
@@ -387,7 +388,7 @@ fun SettingsScreen(
 
                     Text(
                         text = "Voice Type",
-                        color = IceWhite,
+                        color = MaterialTheme.colorScheme.onBackground,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -414,7 +415,7 @@ fun SettingsScreen(
 
                     Text(
                         text = "Speech Speed: ${String.format("%.1f", settingsViewModel.speechRate)}x",
-                        color = IceWhite,
+                        color = MaterialTheme.colorScheme.onBackground,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -423,9 +424,9 @@ fun SettingsScreen(
                         onValueChange = { settingsViewModel.updateSpeechRate(it) },
                         valueRange = 0.5f..2.0f,
                         colors = SliderDefaults.colors(
-                            thumbColor = NeonCyan,
-                            activeTrackColor = NeonBlue,
-                            inactiveTrackColor = Color(0x334A5A80)
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
                         )
                     )
 
@@ -442,8 +443,8 @@ fun SettingsScreen(
                             .fillMaxWidth()
                             .height(46.dp),
                         shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, Color(0x6600E5FF)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonCyan)
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary)
                     ) {
                         Icon(
                             Icons.Default.VolumeUp,
@@ -470,7 +471,7 @@ fun SettingsScreen(
 
                     Text(
                         text = "Theme",
-                        color = IceWhite,
+                        color = MaterialTheme.colorScheme.onBackground,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -592,8 +593,8 @@ fun SettingsScreen(
                             .fillMaxWidth()
                             .height(46.dp),
                         shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, Color(0x66FF5C7A)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerRed)
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
                     ) {
                         Icon(
                             Icons.Default.DeleteSweep,
@@ -613,13 +614,13 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Memory Settings",
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onBackground,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = "${memoryViewModel.memories.size} यादें सेव हैं",
-                                color = MutedBlue,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 11.sp
                             )
                         }
@@ -629,8 +630,8 @@ fun SettingsScreen(
                                 feedback = "सभी यादें साफ़ हो गईं।"
                             },
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, Color(0x55FF5C7A)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerRed),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Text("Clear Memories", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -645,13 +646,13 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0x2600E5FF)),
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 Icons.Default.Star,
                                 contentDescription = null,
-                                tint = NeonCyan,
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -659,7 +660,7 @@ fun SettingsScreen(
                         Column {
                             Text(
                                 text = "POOJA AI",
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onBackground,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 1.sp
@@ -675,7 +676,7 @@ fun SettingsScreen(
                             }
                             Text(
                                 text = "Version $versionName • Premium AI Assistant",
-                                color = MutedBlue,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 12.sp
                             )
                         }
@@ -685,7 +686,7 @@ fun SettingsScreen(
                 if (feedback.isNotBlank()) {
                     Text(
                         text = feedback,
-                        color = NeonGreen,
+                        color = if (isDarkPremiumTheme()) NeonGreen else Color(0xFF0B8F63),
                         fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 4.dp)
                     )
@@ -708,13 +709,13 @@ private fun SettingsSectionTitle(
             modifier = Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0x2600E5FF)),
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = NeonCyan,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -722,13 +723,13 @@ private fun SettingsSectionTitle(
         Column {
             Text(
                 text = title,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onBackground,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold
             )
             Text(
                 text = subtitle,
-                color = Color(0xFF8FA6C9),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 11.sp
             )
         }
@@ -746,15 +747,15 @@ private fun SelectablePill(
     Box(
         modifier = modifier
             .clip(shape)
-            .background(if (selected) Color(0x3300E5FF) else Color(0x140B1226))
-            .border(1.dp, if (selected) NeonCyan else Color(0x33FFFFFF), shape)
+            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .border(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), shape)
             .clickable { onClick() }
             .padding(horizontal = 8.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
-            color = if (selected) NeonCyan else Color(0xFF9DB4D8),
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
             maxLines = 1

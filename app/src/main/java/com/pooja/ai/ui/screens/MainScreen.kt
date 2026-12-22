@@ -77,14 +77,14 @@ fun MainScreen(settingsViewModel: SettingsViewModel = viewModel()) {
                     Column {
                         Text(
                             text = "POOJA AI",
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onBackground,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 3.sp
                         )
                         Text(
                             text = "FUTURISTIC AI ASSISTANT",
-                            color = NeonCyan.copy(alpha = 0.75f),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                             fontSize = 9.sp,
                             letterSpacing = 2.sp
                         )
@@ -94,20 +94,20 @@ fun MainScreen(settingsViewModel: SettingsViewModel = viewModel()) {
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
-                            .background(Color(0x1F00E5FF))
-                            .border(1.dp, Color(0x5500E5FF), CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), CircleShape)
                     ) {
                         Icon(
                             Icons.Default.Settings,
                             contentDescription = "Settings",
-                            tint = NeonCyan
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
             },
             bottomBar = {
                 NavigationBar(
-                    containerColor = Color(0xE6080F22),
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                     tonalElevation = 0.dp
                 ) {
                     tabs.forEachIndexed { index, title ->
@@ -125,11 +125,11 @@ fun MainScreen(settingsViewModel: SettingsViewModel = viewModel()) {
                             selected = selectedTab == index,
                             onClick = { selectedTab = index },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = NeonCyan,
-                                selectedTextColor = NeonCyan,
-                                indicatorColor = Color(0x3300E5FF),
-                                unselectedIconColor = Color(0xFF7F93B8),
-                                unselectedTextColor = Color(0xFF7F93B8)
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         )
                     }
@@ -250,20 +250,20 @@ fun HomeScreen(chatViewModel: ChatViewModel, settingsViewModel: SettingsViewMode
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(Color(0x1A00E5FF))
-                    .border(1.dp, Color(0x4000E5FF), RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f), RoundedCornerShape(50))
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(NeonCyan)
+                        .background(MaterialTheme.colorScheme.primary)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "POOJA CORE • ${aiState.name}",
-                    color = NeonCyan,
+                    color = MaterialTheme.colorScheme.primary,
                     fontSize = 10.sp,
                     letterSpacing = 1.6.sp,
                     fontWeight = FontWeight.SemiBold
@@ -299,7 +299,7 @@ fun HomeScreen(chatViewModel: ChatViewModel, settingsViewModel: SettingsViewMode
 
             Text(
                 text = statusText,
-                color = Color(0xFFB8D8FF),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 13.sp
             )
 
@@ -315,12 +315,12 @@ fun HomeScreen(chatViewModel: ChatViewModel, settingsViewModel: SettingsViewMode
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(NeonBlue)
+                            .background(MaterialTheme.colorScheme.secondary)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "पूजा",
-                        color = NeonCyan,
+                        color = MaterialTheme.colorScheme.primary,
                         fontSize = 12.sp,
                         letterSpacing = 1.5.sp,
                         fontWeight = FontWeight.Bold
@@ -329,7 +329,7 @@ fun HomeScreen(chatViewModel: ChatViewModel, settingsViewModel: SettingsViewMode
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = previewText,
-                    color = IceWhite,
+                    color = MaterialTheme.colorScheme.onBackground,
                     fontSize = 14.sp,
                     maxLines = 4,
                     overflow = TextOverflow.Ellipsis
@@ -345,8 +345,8 @@ fun HomeScreen(chatViewModel: ChatViewModel, settingsViewModel: SettingsViewMode
                 .height(52.dp),
             shape = RoundedCornerShape(50),
             colors = ButtonDefaults.buttonColors(
-                containerColor = NeonBlue,
-                contentColor = Color.White
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
             )
         ) {
             Icon(Icons.Default.Mic, contentDescription = null)
@@ -372,19 +372,19 @@ fun ScanScreen() {
         Icon(
             Icons.Default.DocumentScanner,
             contentDescription = null,
-            tint = NeonCyan,
+            tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(64.dp)
         )
         Spacer(modifier = Modifier.height(16.dp))
         Text(
             text = "Document Scanner / OCR",
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.titleLarge
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = "यह मॉड्यूल जल्द उपलब्ध होगा।",
-            color = MutedBlue,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 13.sp
         )
     }
@@ -480,7 +480,7 @@ fun VoiceScreen(chatViewModel: ChatViewModel, settingsViewModel: SettingsViewMod
 
         Text(
             text = statusText,
-            color = NeonCyan,
+            color = MaterialTheme.colorScheme.primary,
             fontSize = 12.sp,
             letterSpacing = 1.2.sp
         )
@@ -494,7 +494,7 @@ fun VoiceScreen(chatViewModel: ChatViewModel, settingsViewModel: SettingsViewMod
         ) {
             Text(
                 text = recognizedText,
-                color = IceWhite,
+                color = MaterialTheme.colorScheme.onBackground,
                 style = MaterialTheme.typography.bodyLarge,
                 maxLines = 5,
                 overflow = TextOverflow.Ellipsis
@@ -513,8 +513,8 @@ fun VoiceScreen(chatViewModel: ChatViewModel, settingsViewModel: SettingsViewMod
                     aiState = AiUiState.IDLE
                     statusText = "तैयार हूँ"
                 },
-                containerColor = Color(0xFF1B2A55),
-                contentColor = NeonCyan
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.primary
             ) {
                 Icon(Icons.Default.Stop, contentDescription = "Stop Speaking")
             }
@@ -535,8 +535,8 @@ fun VoiceScreen(chatViewModel: ChatViewModel, settingsViewModel: SettingsViewMod
                         recognizedText = "Speech Recognition उपलब्ध नहीं है।"
                     }
                 },
-                containerColor = NeonBlue,
-                contentColor = Color.White
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
             ) {
                 Icon(
                     Icons.Default.Mic,
@@ -564,7 +564,7 @@ fun YaadeinScreen(viewModel: MemoryViewModel = viewModel()) {
     ) {
         Text(
             "यादें (Long-Term Memory / Yaadein)",
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.titleLarge
         )
         Spacer(modifier = Modifier.height(12.dp))
@@ -649,11 +649,11 @@ fun YaadeinScreen(viewModel: MemoryViewModel = viewModel()) {
                             Text(
                                 text = "श्रेणी: ${memory.category}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.Gray
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         IconButton(onClick = { viewModel.deleteMemory(memory) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color.Red)
+                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -690,7 +690,7 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
                     ) {
                         Text(
                             "नमस्ते! मैं पूजा हूँ। आज मैं आपकी क्या सहायता करूँ?",
-                            color = MutedBlue
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -733,7 +733,7 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(24.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("पूजा सोच रही है...", color = MutedBlue)
+                        Text("पूजा सोच रही है...", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
