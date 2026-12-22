@@ -51,6 +51,7 @@ jobs:
       with:
         name: POOJA AI ${{ github.ref_name }}
         tag_name: ${{ github.ref_name }}
+        files: release_apk/POOJA-AI.apk
         generate_release_notes: true
         body: |
           POOJA AI Android APK (${{ github.ref_name }})
