@@ -77,6 +77,27 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     var offlineSpeechPreferred by mutableStateOf(repository.isOfflineSpeechPreferred())
         private set
 
+    var networkOnline by mutableStateOf(checkOnline())
+        private set
+
+    fun refreshNetworkStatus() {
+        val current = checkOnline()
+        if (current != networkOnline) networkOnline = current
+    }
+
+    private fun checkOnline(): Boolean {
+        return try {
+            val cm = getApplication<Application>()
+                .getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     private fun createInitialStates(): Map<AiProvider, ProviderUiState> {
         return AiProvider.values().associateWith { provider ->
             ProviderUiState(
@@ -307,9 +328,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         repository.setPersonality(value)
     }
 
+
     fun updateThemeMode(mode: String) {
-        themeMode = mode
-        repository.setThemeMode(mode)
+        val normalized = if (mode == SettingsRepository.THEME_LIGHT) SettingsRepository.THEME_LIGHT
+        else SettingsRepository.THEME_DARK
+        themeMode = normalized
+        repository.setThemeMode(normalized)
     }
 
     fun updateVoiceGender(gender: String) {

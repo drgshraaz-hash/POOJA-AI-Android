@@ -99,6 +99,7 @@ fun SettingsScreen(
         while (true) {
             delay(1500)
             permissionTick++
+            settingsViewModel.refreshNetworkStatus()
         }
     }
 
@@ -512,25 +513,27 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SelectablePill(
-                            text = "Midnight",
-                            selected = settingsViewModel.themeMode == SettingsRepository.THEME_DARK,
-                            onClick = { settingsViewModel.updateThemeMode(SettingsRepository.THEME_DARK) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        SelectablePill(
-                            text = "Light",
+                        ThemePill(
+                            text = "Light Mode",
+                            icon = Icons.Default.LightMode,
                             selected = settingsViewModel.themeMode == SettingsRepository.THEME_LIGHT,
                             onClick = { settingsViewModel.updateThemeMode(SettingsRepository.THEME_LIGHT) },
                             modifier = Modifier.weight(1f)
                         )
-                        SelectablePill(
-                            text = "System",
-                            selected = settingsViewModel.themeMode == SettingsRepository.THEME_SYSTEM,
-                            onClick = { settingsViewModel.updateThemeMode(SettingsRepository.THEME_SYSTEM) },
+                        ThemePill(
+                            text = "Dark Mode",
+                            icon = Icons.Default.DarkMode,
+                            selected = settingsViewModel.themeMode == SettingsRepository.THEME_DARK,
+                            onClick = { settingsViewModel.updateThemeMode(SettingsRepository.THEME_DARK) },
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "चुनी गई Theme ऐप बंद करके दोबारा खोलने पर भी सुरक्षित रहती है।",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
 
                     Spacer(modifier = Modifier.height(14.dp))
 
@@ -557,17 +560,81 @@ fun SettingsScreen(
                         ) {
                             Personality.values().forEach { item ->
                                 DropdownMenuItem(
-                                    text = { Text(item.title) },
+                                    text = {
+                                        Column {
+                                            Text(
+                                                text = item.title,
+                                                fontWeight = if (item == settingsViewModel.personality) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                            Text(
+                                                text = item.shortDescription,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                    },
                                     onClick = {
                                         settingsViewModel.updatePersonality(item)
                                         personalityExpanded = false
+                                        feedback = "AI Personality बदल गई: ${item.title}"
                                     }
                                 )
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (isDarkPremiumTheme()) NeonGreen else Color(0xFF0B8F63))
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "Active Personality: ${settingsViewModel.personality.title}",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = settingsViewModel.personality.shortDescription,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (settingsViewModel.networkOnline) NeonGreen else Color(0xFFFFC857))
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (settingsViewModel.networkOnline) {
+                                "Network Mode: Online — Gemini/DeepSeek AI सक्रिय, Offline Phone Commands भी उपलब्ध"
+                            } else {
+                                "Network Mode: Offline — Phone Commands सक्रिय, Online AI अनुपलब्ध"
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 10.sp
+                        )
+                    }
 
                     Text(
                         text = "Active Provider: ${activeProvider.label}",
@@ -1153,6 +1220,49 @@ private fun SettingsSectionTitle(
                 fontSize = 11.sp
             )
         }
+    }
+}
+
+@Composable
+private fun ThemePill(
+    text: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            )
+            .border(
+                1.dp,
+                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                shape
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = text,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1
+        )
     }
 }
 

@@ -71,9 +71,10 @@ interface ChatMessageDao {
         NoteEntity::class,
         ReminderEntity::class,
         MoodEntity::class,
-        ChatMessageEntity::class
+        ChatMessageEntity::class,
+        ScannedDocumentEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class PoojaDatabase : RoomDatabase() {
@@ -82,6 +83,7 @@ abstract class PoojaDatabase : RoomDatabase() {
     abstract fun reminderDao(): ReminderDao
     abstract fun moodDao(): MoodDao
     abstract fun chatMessageDao(): ChatMessageDao
+    abstract fun scannerDao(): ScannerDao
 
     companion object {
         @Volatile
@@ -104,6 +106,14 @@ abstract class PoojaDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `scanned_documents` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `pdfPath` TEXT NOT NULL, `pageCount` INTEGER NOT NULL, `timestamp` INTEGER NOT NULL)"
+                )
+            }
+        }
+
         fun getDatabase(context: Context): PoojaDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -111,7 +121,7 @@ abstract class PoojaDatabase : RoomDatabase() {
                     PoojaDatabase::class.java,
                     "pooja_database"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                 INSTANCE = instance
                 instance

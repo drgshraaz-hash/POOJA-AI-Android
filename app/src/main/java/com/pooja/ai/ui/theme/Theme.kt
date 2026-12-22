@@ -1,7 +1,6 @@
 package com.pooja.ai.ui.theme
 
 import android.app.Activity
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -15,18 +14,16 @@ fun PoojaAITheme(
     themeMode: String = SettingsRepository.THEME_DARK,
     content: @Composable () -> Unit
 ) {
-    val darkTheme = when (themeMode) {
-        SettingsRepository.THEME_LIGHT -> false
-        SettingsRepository.THEME_SYSTEM -> isSystemInDarkTheme()
-        else -> true
-    }
+    val darkTheme = themeMode != SettingsRepository.THEME_LIGHT
     val colorScheme = if (darkTheme) DarkColors else LightColors
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as Activity).window
             window.statusBarColor = colorScheme.background.toArgb()
+            window.navigationBarColor = colorScheme.surface.toArgb()
             WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
+            WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !darkTheme
         }
     }
 

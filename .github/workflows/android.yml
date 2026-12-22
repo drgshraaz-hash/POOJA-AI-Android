@@ -3,9 +3,13 @@ name: Build POOJA AI Android App
 on:
   push:
     branches: [ "master", "main" ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ "master", "main" ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -24,6 +28,9 @@ jobs:
     - name: Make Gradle Wrapper Executable
       run: chmod +x gradlew
 
+    - name: Run Unit Tests
+      run: ./gradlew testDebugUnitTest
+
     - name: Build Debug APK
       run: ./gradlew assembleDebug
 
@@ -37,3 +44,20 @@ jobs:
       with:
         name: pooja-ai-apk
         path: release_apk/POOJA-AI.apk
+
+    - name: Publish GitHub Release
+      if: startsWith(github.ref, 'refs/tags/v')
+      uses: softprops/action-gh-release@v2
+      with:
+        name: POOJA AI ${{ github.ref_name }}
+        tag_name: ${{ github.ref_name }}
+        generate_release_notes: true
+        body: |
+          POOJA AI Android APK (${{ github.ref_name }})
+
+          - Hands-free voice assistant with wake words, foreground microphone service, continuous conversation and barge-in
+          - Light Mode / Dark Mode themes only, 4 persistent AI personalities for Gemini + DeepSeek
+          - Real device commands (torch, music, YouTube/YouTube Music, calls/SMS/WhatsApp with confirmation, settings, alarm/timer, apps)
+          - Real Document Scanner (Camera/Gallery import, auto crop, Grayscale/B&W filters, multi-page PDF save/share/history)
+
+          APK file: `POOJA-AI.apk`

@@ -5,8 +5,6 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
 import android.location.LocationManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
@@ -63,6 +61,29 @@ sealed class PendingAction {
  */
 class PhoneCommandProcessor(private val context: Context) {
 
+    private data class ContactChoice(
+        val kind: String, // "call" | "sms" | "whatsapp"
+        val body: String,
+        val options: List<Pair<String, String>>
+    )
+
+    companion object {
+        private const val TARGET_TORCH = "torch"
+        private const val TARGET_MUSIC = "music"
+        private const val TARGET_BRIGHTNESS = "brightness"
+        private const val TARGET_VOLUME = "volume"
+
+        /** Remembers the last device controlled so follow-ups like "अब बंद कर दो" work. */
+        private var lastDeviceTarget: String? = null
+
+        /** Multi-contact disambiguation waiting for the user's next answer. */
+        private var pendingChoice: ContactChoice? = null
+
+        fun clearTransientState() {
+            pendingChoice = null
+        }
+    }
+
     private val db by lazy { PoojaDatabase.getDatabase(context) }
     private val memoryDao: MemoryDao get() = db.memoryDao()
     private val noteDao: NoteDao get() = db.noteDao()
@@ -78,6 +99,49 @@ class PhoneCommandProcessor(private val context: Context) {
         val raw = stripWake(rawInput).trim()
         if (raw.isBlank()) return null
         val t = normalize(raw)
+
+        // ---------- pending multi-contact choice from previous turn ----------
+        val choice = pendingChoice
+        if (choice != null) {
+            pendingChoice = null
+            val selected = resolveContactChoice(t, choice.options)
+            if (selected != null) {
+                return when (choice.kind) {
+                    "call" -> CommandOutcome.Confirm(
+                        "${selected.first} (${selected.second}) को कॉल लगाना है? हाँ या Confirm कहें।",
+                        PendingAction.Call(selected.first, selected.second)
+                    )
+                    "sms" -> CommandOutcome.Confirm(
+                        "${selected.first} (${selected.second}) को SMS भेजना है: \"${choice.body.take(80)}\"? हाँ या Confirm कहें।",
+                        PendingAction.SendSms(selected.first, selected.second, choice.body)
+                    )
+                    else -> CommandOutcome.Confirm(
+                        "${selected.first} (${selected.second}) को WhatsApp मैसेज तैयार करना है: \"${choice.body.take(80)}\"? हाँ या Confirm कहें।",
+                        PendingAction.WhatsAppMessage(selected.first, selected.second, choice.body)
+                    )
+                }
+            }
+            if (containsAny(t, "रद्द", "cancel", "नहीं", "नही", "छोड़ो", "छोडो", "रहने दो", "मत करो")) {
+                return CommandOutcome.Reply("ठीक है, रद्द कर दिया।")
+            }
+            // Otherwise treat the input as a fresh command.
+        }
+
+        // ---------- vague follow-ups for the last controlled device ----------
+        if (lastDeviceTarget == TARGET_TORCH &&
+            !containsExplicitTarget(t) &&
+            t.length <= 32 &&
+            containsAny(t, "बंद कर दो", "बंद करो", "बंद कर", "बुझा दो", "बुझा", "off कर दो", "turn off", "turn it off", "चालू कर दो", "चालू करो", "जला दो", "जला", "on कर दो", "turn on") &&
+            !containsAny(t, "मत करो", "मत कर")
+        ) {
+            val wantsOff = containsAny(t, "बंद", "बुझा", "off")
+            val wantsOn = containsAny(t, "चालू", "जला", "on", "turn on")
+            if (wantsOff || wantsOn) {
+                val result = TorchController.setTorch(context, wantsOn && !wantsOff)
+                lastDeviceTarget = TARGET_TORCH
+                return CommandOutcome.Reply(result.second)
+            }
+        }
 
         // ---------- explicit memory directives ----------
         val explicitMemory = MemoryHelper.extractExplicitMemory(rawInput)
@@ -150,8 +214,13 @@ class PhoneCommandProcessor(private val context: Context) {
             val fmt = SimpleDateFormat("EEEE, d MMMM yyyy", Locale("hi", "IN"))
             return CommandOutcome.Reply("आज ${fmt.format(Date())} है।")
         }
-        if (containsAny(t, "battery", "बैटरी")) {
+        if (containsAny(t, "battery", "बैटरी") &&
+            !containsAny(t, "settings", "सेटिंग", "optimization", "saver", "सेविंग", "बचा", "बचाने")
+        ) {
             return CommandOutcome.Reply(readBatteryStatus())
+        }
+        if (containsAny(t, "मेरी लोकेशन", "मेरा लोकेशन", "लोकेशन बताओ", "कहाँ हूँ", "कहां हूं", "कहा हूँ", "कहाँ हूं", "where am i", "current location", "my location")) {
+            return CommandOutcome.Reply(readLocationReply())
         }
         if (containsAny(t, "इंटरनेट चालू", "इंटरनेट है", "network status", "नेटवर्क", "online हूँ", "internet connection") &&
             !containsAny(t, "खोल", "settings")
@@ -165,28 +234,51 @@ class PhoneCommandProcessor(private val context: Context) {
         if (containsAny(t, "टॉर्च", "torch", "flashlight", "फ्लैशलाइट") || (t.contains("लाइट") && containsAny(t, "जला", "बंद", "चालू", "on", "off") && !t.contains("brightness"))) {
             val wantsOff = containsAny(t, "बंद", "बुझा", "off", "बुझ", "हटा")
             val wantsOn = containsAny(t, "जला", "चालू", "on", "ऑन", "start")
-            if (!wantsOff && !wantsOn) return CommandOutcome.Reply("टॉर्च चालू करने के लिए कहिए 'टॉर्च जला दो', बंद करने के लिए 'टॉर्च बंद करो'।")
-            return CommandOutcome.Reply(setTorch(wantsOn && !wantsOff))
+            val wantsToggle = containsAny(t, "toggle", "बदलो", "उलटा", "पलट")
+            if (!wantsOff && !wantsOn && !wantsToggle) {
+                return CommandOutcome.Reply("टॉर्च चालू करने के लिए कहिए 'टॉर्च जला दो', बंद करने के लिए 'टॉर्च बंद करो'।")
+            }
+            val result = if (wantsToggle && !wantsOff && !wantsOn) {
+                TorchController.toggle(context)
+            } else {
+                TorchController.setTorch(context, wantsOn && !wantsOff)
+            }
+            lastDeviceTarget = TARGET_TORCH
+            return CommandOutcome.Reply(result.second)
         }
 
         // ---------- volume ----------
         if (containsAny(t, "आवाज़", "आवाज", "volume", "वॉल्यूम", "साउंड")) {
             val volumeOutcome = handleVolume(t)
-            if (volumeOutcome != null) return CommandOutcome.Reply(volumeOutcome)
+            if (volumeOutcome != null) {
+                lastDeviceTarget = TARGET_VOLUME
+                return CommandOutcome.Reply(volumeOutcome)
+            }
         }
 
         // ---------- brightness ----------
-        if (containsAny(t, "brightness", "ब्राइटनेस", "चमक")) {
+        if (containsAny(t, "brightness", "ब्राइटनेस", "चमक") &&
+            !containsAny(t, "settings", "सेटिंग", "सेटिंग्स")
+        ) {
+            lastDeviceTarget = TARGET_BRIGHTNESS
             return CommandOutcome.Reply(handleBrightness(t))
         }
 
-        // ---------- YouTube ----------
-        if (containsAny(t, "youtube", "यूट्यूब", "यूट्युब")) {
+        // ---------- YouTube / video playback controls ----------
+        if (containsAny(t, "youtube", "यूट्यूब", "यूट्युब") ||
+            (containsAny(t, "वीडियो", "video") &&
+                containsAny(t, "pause", "play", "resume", "रोको", "रोक", "चलाओ", "चालू", "बंद", "देखो", "खोज"))
+        ) {
             return CommandOutcome.Reply(handleYouTube(raw, t))
         }
 
         // ---------- music ----------
-        if (isMusicCommand(t)) {
+        val musicFollowUp = lastDeviceTarget == TARGET_MUSIC &&
+            !containsExplicitTarget(t) &&
+            t.length <= 32 &&
+            containsAny(t, "बंद कर दो", "रोक दो", "pause", "stop", "फिर से चला", "चालू कर दो", "अगला", "पिछला")
+        if (isMusicCommand(t) || musicFollowUp) {
+            lastDeviceTarget = TARGET_MUSIC
             return CommandOutcome.Reply(handleMusic(raw, t))
         }
 
@@ -309,6 +401,62 @@ class PhoneCommandProcessor(private val context: Context) {
 
     private fun containsAny(t: String, vararg keys: String): Boolean = keys.any { t.contains(it) }
 
+    private fun containsExplicitTarget(t: String): Boolean = containsAny(
+        t, "टॉर्च", "torch", "flashlight", "फ्लैशलाइट", "लाइट", "light",
+        "गाना", "गाने", "song", "music", "म्यूजिक", "संगीत", "वीडियो", "video",
+        "youtube", "यूट्यूब", "यूट्युब", "whatsapp", "व्हाट्सएप", "वाट्सएप",
+        "sms", "एसएमएस", "मैसेज", "मेसेज", "message", "कॉल", "call",
+        "brightness", "ब्राइटनेस", "चमक", "आवाज", "आवाज़", "volume", "वॉल्यूम",
+        "settings", "सेटिंग", "सेटिंग्स", "wifi", "वाईफाई", "bluetooth", "ब्लूटूथ"
+    )
+
+    private fun normalizeName(value: String): String =
+        value.lowercase(Locale("hi", "IN")).replace(Regex("[\\s\\-_.()]+"), " ").trim()
+
+    private fun resolveContactChoice(t: String, options: List<Pair<String, String>>): Pair<String, String>? {
+        if (options.isEmpty()) return null
+        val digits = t.filter { it.isDigit() }
+        if (digits.length >= 4) {
+            options.firstOrNull { option ->
+                val optionDigits = option.second.filter { it.isDigit() }
+                optionDigits.endsWith(digits.takeLast(10)) || digits.endsWith(optionDigits.takeLast(10))
+            }?.let { return it }
+        }
+        val ordinals = listOf(
+            listOf("पहला", "पहली", "पहले", "first", "1"),
+            listOf("दूसरा", "दूसरी", "दूसरे", "second", "2"),
+            listOf("तीसरा", "तीसरी", "तीसरे", "third", "3"),
+            listOf("चौथा", "चौथी", "चौथे", "fourth", "4"),
+            listOf("पांचवां", "पांचवा", "fifth", "5"),
+            listOf("छठा", "छठी", "sixth", "6")
+        )
+        val tokens = t.split(" ").filter { it.isNotBlank() }
+        for (i in options.indices) {
+            if (i < ordinals.size && ordinals[i].any { word -> t == word || tokens.contains(word) }) {
+                return options[i]
+            }
+        }
+        // Match by contact name spoken in the answer.
+        var best: Pair<String, String>? = null
+        var bestScore = 0
+        for (option in options) {
+            val optionName = normalizeName(option.first)
+            if (optionName.isBlank()) continue
+            val score = when {
+                t.contains(optionName) -> optionName.length + 10
+                optionName.contains(t) && t.length >= 2 -> t.length
+                else -> tokens.count { token ->
+                    token.length >= 2 && optionName.split(" ").any { it == token || it.contains(token) }
+                }
+            }
+            if (score > bestScore) {
+                bestScore = score
+                best = option
+            }
+        }
+        return if (bestScore > 0) best else null
+    }
+
     private fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
@@ -399,20 +547,49 @@ class PhoneCommandProcessor(private val context: Context) {
         }
     }
 
-    private fun setTorch(on: Boolean): String {
+    private fun getLocationOrNull(): Pair<Double, Double>? {
         return try {
-            if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)) {
-                return "इस फोन में टॉर्च/फ्लैश उपलब्ध नहीं है।"
+            if (hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) ||
+                hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+            ) {
+                val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+                val providers = listOf(
+                    LocationManager.GPS_PROVIDER,
+                    LocationManager.NETWORK_PROVIDER,
+                    LocationManager.PASSIVE_PROVIDER
+                )
+                var best: Pair<Double, Double>? = null
+                var bestTime = 0L
+                for (provider in providers) {
+                    try {
+                        val loc = lm.getLastKnownLocation(provider) ?: continue
+                        if (loc.time >= bestTime) {
+                            bestTime = loc.time
+                            best = Pair(loc.latitude, loc.longitude)
+                        }
+                    } catch (e: Exception) {
+                        // try next provider
+                    }
+                }
+                best
+            } else {
+                null
             }
-            val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            val torchId = manager.cameraIdList.firstOrNull { id ->
-                manager.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-            } ?: return "इस फोन में टॉर्च उपलब्ध नहीं है।"
-            manager.setTorchMode(torchId, on)
-            if (on) "टॉर्च जला दी है।" else "टॉर्च बंद कर दी है।"
         } catch (e: Exception) {
-            "टॉर्च बदलने में समस्या आई: ${e.localizedMessage ?: "अनुमति या डिवाइस सीमा"}"
+            null
         }
+    }
+
+    private fun readLocationReply(): String {
+        if (!hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) &&
+            !hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+        ) {
+            return "आपकी लोकेशन बताने के लिए Settings > Permissions में Location अनुमति दें।"
+        }
+        val loc = getLocationOrNull()
+            ?: return "अभी आपकी लोकेशन नहीं मिल सकी। कृपया फोन की Location/GPS चालू करें और फिर पूछें।"
+        return "आपकी वर्तमान लोकेशन लगभग अक्षांश ${String.format(Locale.US, "%.4f", loc.first)}, " +
+            "देशांतर ${String.format(Locale.US, "%.4f", loc.second)} है।"
     }
 
     private fun handleVolume(t: String): String? {
@@ -482,115 +659,231 @@ class PhoneCommandProcessor(private val context: Context) {
         }
     }
 
+    private fun isPackageInstalled(pkg: String): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(pkg, 0)
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun mediaKey(code: Int) {
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        } catch (e: Exception) {
+            // ignore
+        }
+    }
+
     private fun handleYouTube(raw: String, t: String): String {
+        val isYouTubeMusic = containsAny(
+            t, "youtube music", "यूट्यूब म्यूजिक", "यूट्यूब संगीत", "yt music", "यूट्यूब म्यूज़िक"
+        )
+        val mentionsYouTube = containsAny(t, "youtube", "यूट्यूब", "यूट्युब")
+        val videoControl = containsAny(t, "वीडियो", "video") && !mentionsYouTube
+
+        // Pause / Resume / Play controls for whatever media (YouTube video) is active.
+        if (!containsAny(t, "खोज", "search", "खोलो", "open", "देखो")) {
+            if (containsAny(t, "pause", "रोको", "रोक", "बंद करो", "बंद कर")) {
+                mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+                return "वीडियो Pause करने का निर्देश भेजा है।"
+            }
+            if (containsAny(t, "resume", "continue", "फिर से चला", "फिर चला", "चालू करो", "चालू कर")) {
+                mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+                return "वीडियो Resume करने का निर्देश भेजा है।"
+            }
+        }
+        if (videoControl && containsAny(t, "चलाओ", "play", "देखो")) {
+            mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+            return "वीडियो Play करने का निर्देश भेजा है।"
+        }
+
         val urlRegex = Regex("(https?://\\S+|(?:www\\.)?youtube\\.com/\\S+|youtu\\.be/\\S+)")
         val url = urlRegex.find(raw)?.value
         if (url != null) {
             val fixed = if (url.startsWith("http")) url else "https://$url"
-            val ok = launchFirst(
-                Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).setPackage("com.google.android.youtube"),
-                Intent(Intent.ACTION_VIEW, Uri.parse(fixed))
-            )
+            val pkg = if (isYouTubeMusic) "com.google.android.apps.youtube.music" else "com.google.android.youtube"
+            val ok = if (isPackageInstalled(pkg)) {
+                launchFirst(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).setPackage(pkg),
+                    Intent(Intent.ACTION_VIEW, Uri.parse(fixed))
+                )
+            } else {
+                launch(Intent(Intent.ACTION_VIEW, Uri.parse(fixed)))
+            }
             return if (ok) "YouTube link खोल रही हूँ।" else "Link खोलने में समस्या आई।"
         }
-        val wantsSearch = containsAny(t, "search", "खोज", "गाने", "गाना", "song", "video", "वीडियो", "play", "चलाओ", "देखना", "देखो")
-        if (!wantsSearch) {
-            val ok = launchFirst(
-                context.packageManager.getLaunchIntentForPackage("com.google.android.youtube")
-                    ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://m.youtube.com")),
-                Intent(Intent.ACTION_VIEW, Uri.parse("https://m.youtube.com"))
-            )
-            return if (ok) "YouTube खोल रही हूँ।" else "YouTube इस फोन में नहीं मिला।"
-        }
+
         var query = t
         val removeWords = listOf(
-            "youtube", "यूट्यूब", "यूट्युब", "खोलो", "खोल", "open", "और", "search", "खोजो", "खोज",
-            "के गाने", "गाने", "गाना", "play", "चलाओ", "चला", "दो", "पर", "में", "पे", "वीडियो", "video",
-            "देखना", "देखो", "करो", "कुछ", "अच्छा", "अच्छे", "जरा", "पूजा", "pooja"
+            "youtube music", "youtube", "यूट्यूब", "यूट्युब", "music", "म्यूजिक", "म्यूज़िक", "संगीत",
+            "खोलो", "खोल", "open", "और", "search", "खोजो", "खोज", "ढूंढो", "ढूंढ",
+            "के गाने", "के गीत", "के वीडियो", "गाने", "गीत", "गाना", "play", "चलाओ", "चला", "लगाओ",
+            "दो", "पर", "में", "पे", "वीडियो", "video", "देखना", "देखो", "करो", "कुछ", "अच्छा", "अच्छे",
+            "जरा", "पूजा", "pooja", "song", "songs", "प्लीज़", "please"
         )
         for (word in removeWords) query = query.replace(word, " ")
         query = query.replace(Regex("\\s+"), " ").trim(' ', '-', ':', '।')
+
+        val pkg = if (isYouTubeMusic) "com.google.android.apps.youtube.music" else "com.google.android.youtube"
+        val installed = isPackageInstalled(pkg)
         if (query.isBlank()) {
-            val ok = launchFirst(
-                context.packageManager.getLaunchIntentForPackage("com.google.android.youtube")
-                    ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://m.youtube.com"))
+            if (!installed) {
+                val web = if (isYouTubeMusic) "https://music.youtube.com" else "https://m.youtube.com"
+                val ok = launch(Intent(Intent.ACTION_VIEW, Uri.parse(web)))
+                return if (ok) {
+                    "YouTube app इंस्टॉल नहीं है, इसलिए browser में YouTube खोल रही हूँ।"
+                } else {
+                    "YouTube इस फोन में नहीं मिला।"
+                }
+            }
+            val ok = launch(
+                context.packageManager.getLaunchIntentForPackage(pkg)
+                    ?: Intent(Intent.ACTION_VIEW, Uri.parse(if (isYouTubeMusic) "https://music.youtube.com" else "https://m.youtube.com"))
             )
-            return if (ok) "YouTube खोल रही हूँ।" else "YouTube इस फोन में नहीं मिला।"
+            return if (ok) "YouTube खोल रही हूँ।" else "YouTube खोलने में समस्या आई।"
         }
+
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
-            setPackage("com.google.android.youtube")
-            putExtra("query", query)
+        val searchUrl = if (isYouTubeMusic) {
+            "https://music.youtube.com/search?q=$encoded"
+        } else {
+            "https://www.youtube.com/results?search_query=$encoded"
         }
-        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded"))
-        val ok = launchFirst(searchIntent, webIntent)
-        return if (ok) "YouTube पर '$query' खोज रही हूँ।" else "YouTube खोलने में समस्या आई।"
+        if (!installed) {
+            val ok = launch(Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl)))
+            return if (ok) {
+                "YouTube app इंस्टॉल नहीं है। Browser में '$query' की YouTube खोज खोल रही हूँ — Play दबाकर चलाइए।"
+            } else {
+                "YouTube app और browser दोनों उपलब्ध नहीं मिले।"
+            }
+        }
+        val ok = launchFirst(
+            Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl)).setPackage(pkg),
+            Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl))
+        )
+        // Public YouTube/YouTube Music APIs do not permit silent auto-play from a query.
+        // We open the real search results and state the limitation honestly.
+        return if (ok) {
+            "YouTube पर '$query' की खोज खोल दी है — पहला वीडियो/गाना चुनकर Play दबाइए। (YouTube की सुरक्षा नीति के कारण सीधा auto-play संभव नहीं है।)"
+        } else {
+            "YouTube खोलने में समस्या आई।"
+        }
     }
 
     private fun isMusicCommand(t: String): Boolean {
-        val mentionsMusic = containsAny(t, "गाना", "गाने", "song", "music", "म्यूजिक", "संगीत")
+        val mentionsMusic = containsAny(t, "गाना", "गाने", "गीत", "song", "music", "म्यूजिक", "म्यूज़िक", "संगीत")
         if (mentionsMusic) return true
-        return containsAny(t, "play pause", "pause", "resume", "next song", "previous song", "अगला गाना", "पिछला गाना", "गाना बंद", "music बंद")
+        return containsAny(
+            t, "play pause", "pause", "resume", "next song", "previous song",
+            "अगला गाना", "पिछला गाना", "गाना बंद", "music बंद", "म्यूजिक बंद"
+        )
     }
 
     private suspend fun handleMusic(raw: String, t: String): String {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        fun mediaKey(code: Int) {
-            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
-        }
-        if (containsAny(t, "pause", "रोको", "रोक", "बंद करो", "बंद कर", "stop")) {
-            mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
-            return "गाना Pause कर दिया है।"
-        }
-        if (containsAny(t, "resume", "continue", "फिर से चला", "फिर चला")) {
-            mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-            return "गाना Resume कर रही हूँ।"
-        }
-        if (containsAny(t, "next", "अगला", "अगले")) {
-            mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-            return "अगला गाना लगा रही हूँ।"
-        }
-        if (containsAny(t, "previous", "पिछला", "पिछले", "back")) {
-            mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-            return "पिछला गाना लगा रही हूँ।"
-        }
+        val wantsSearchOnly = containsAny(t, "search", "खोज", "ढूंढ", "find")
         val localOnly = containsAny(t, "local", "लोकल", "फोन में", "offline", "ऑफलाइन")
-        val searchOnly = containsAny(t, "search", "खोज", "ढूंढ", "find")
+        val asksToPlaySomething = containsAny(
+            t, "बजाओ", "बजा", "चलाओ", "चला", "लगाओ", "सुनाओ", "play", "search", "खोज", "खोलो", "खोल"
+        )
+
+        val pauseWanted = containsAny(t, "pause", "रोको", "रोक", "बंद करो", "बंद कर", "stop", "म्यूजिक बंद", "गाना बंद", "बंद कर दो")
+        val resumeWanted = containsAny(t, "resume", "continue", "फिर से चला", "फिर चला", "चालू करो", "चालू कर", "start", "play again")
+        val nextWanted = containsAny(t, "next", "अगला", "अगले")
+        val prevWanted = containsAny(t, "previous", "पिछला", "पिछले", "back")
+
+        if (pauseWanted && !asksToPlaySomething) {
+            val pausedLocal = LocalMusicPlayer.pause()
+            mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            return if (pausedLocal) "गाना Pause कर दिया है।" else "गाना Pause करने का निर्देश भेजा है।"
+        }
+        if (nextWanted && !asksToPlaySomething) {
+            if (LocalMusicPlayer.hasSession()) {
+                val title = withContext(Dispatchers.IO) { LocalMusicPlayer.next(context) }
+                if (title != null) return "अगला गाना चला रही हूँ: $title"
+            }
+            mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+            return "अगला गाना लगाने का निर्देश भेजा है।"
+        }
+        if (prevWanted && !asksToPlaySomething) {
+            if (LocalMusicPlayer.hasSession()) {
+                val title = withContext(Dispatchers.IO) { LocalMusicPlayer.previous(context) }
+                if (title != null) return "पिछला गाना चला रही हूँ: $title"
+            }
+            mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            return "पिछला गाना लगाने का निर्देश भेजा है।"
+        }
+        if (resumeWanted && !asksToPlaySomething) {
+            if (LocalMusicPlayer.resume()) return "गाना Resume कर रही हूँ।"
+            mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+            return "गाना Resume करने का निर्देश भेजा है।"
+        }
+
         var query = t
         val removeWords = listOf(
             "पूजा", "pooja", "ज़रा", "जरा", "जरूर", "कोई", "कोई भी", "अच्छा", "अच्छी", "अच्छे", "प्लीज़", "please",
-            "गाना", "गाने", "song", "songs", "music", "म्यूजिक", "संगीत", "play", "चला", "चलाओ", "चला दो", "लगाओ",
-            "सुनाओ", "सुनो", "दो", "करो", "local", "लोकल", "फोन", "में", "से", "search", "खोजो", "खोज", "ढूंढो", "ढूंढ",
-            "offline", "ऑफलाइन", "और", "कुछ", "एक", "पर", "पे"
+            "गाना", "गाने", "गीत", "song", "songs", "music", "म्यूजिक", "म्यूज़िक", "संगीत",
+            "play", "चला", "चलाओ", "चला दो", "लगाओ", "लगा", "बजाओ", "बजा", "सुनाओ", "सुनो", "दो", "करो",
+            "local", "लोकल", "फोन", "में", "से", "search", "खोजो", "खोज", "ढूंढो", "ढूंढ",
+            "offline", "ऑफलाइन", "और", "कुछ", "एक", "पर", "पे", "हिंदी", "हिन्दी", "hindi"
         )
         for (word in removeWords) query = query.replace(word, " ")
         query = query.replace(Regex("\\s+"), " ").trim(' ', '-', ':', '।')
 
-        if (query.isBlank() && !searchOnly) {
-            val ok = openMusicApp()
-            return if (ok) "Music Player खोल रही हूँ।" else "इस फोन में कोई Music Player नहीं मिला।"
-        }
         if (!hasAudioPermission()) {
-            if (localOnly || searchOnly) {
-                return "Local गाने खोजने के लिए Settings में Music/Audio permission दें (Settings > Permissions)।"
+            if (localOnly || wantsSearchOnly) {
+                return "Local गाने खोजने/बजाने के लिए Settings > Permissions में Music/Audio permission दें।"
             }
             val ok = openMusicApp()
-            return if (ok) "Music permission नहीं है, इसलिए Music Player खोल रही हूँ।" else "Local गाने के लिए Music/Audio permission चाहिए।"
-        }
-        val results = withContext(Dispatchers.IO) { searchLocalMusic(query.ifBlank { "" }, 5) }
-        if (results.isEmpty()) {
-            if (localOnly) return "फोन में '$query' नाम का कोई local गाना नहीं मिला।"
-            if (isOnline()) {
-                // Fall back to an actual YouTube search for the requested song.
-                return handleYouTube("youtube $query", "youtube $query")
+            return if (ok) {
+                "Music/Audio permission नहीं है, इसलिए Music Player खोल रही हूँ। Local गाने सीधे बजाने के लिए Settings में Music permission दें।"
+            } else {
+                "Local गाने के लिए Music/Audio permission चाहिए।"
             }
-            return "फोन में '$query' नाम का गाना नहीं मिला और इंटरनेट भी बंद है।"
         }
-        if (searchOnly) {
-            val list = results.joinToString("\n") { "• ${it.first} — ${it.second}" }
+
+        val results = withContext(Dispatchers.IO) { searchLocalMusic(query.ifBlank { "" }, 50) }
+        if (wantsSearchOnly) {
+            if (results.isEmpty()) {
+                return if (query.isBlank()) "फोन में कोई local गाना नहीं मिला।"
+                else "फोन में '$query' नाम का कोई local गाना नहीं मिला।"
+            }
+            val list = results.take(5).joinToString("\n") { "• ${it.first} — ${it.second}" }
             return "Local गाने मिले:\n$list"
         }
+        if (results.isEmpty()) {
+            if (localOnly) {
+                return if (query.isBlank()) "फोन में कोई local गाना नहीं मिला।"
+                else "फोन में '$query' नाम का कोई local गाना नहीं मिला।"
+            }
+            if (isOnline()) {
+                val ytQuery = query.ifBlank { "hindi songs" }
+                return handleYouTube("youtube $ytQuery", "youtube $ytQuery")
+            }
+            return if (query.isBlank()) "फोन में कोई local गाना नहीं मिला और इंटरनेट भी बंद है।"
+            else "फोन में '$query' नाम का गाना नहीं मिला और इंटरनेट भी बंद है।"
+        }
+
+        val tracks = results.map { item ->
+            MusicTrack(
+                title = item.first,
+                artist = item.second,
+                uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, item.third)
+            )
+        }
+        val played = withContext(Dispatchers.IO) { LocalMusicPlayer.play(context, tracks, 0) }
+        if (played != null) {
+            return "गाना चला रही हूँ: $played"
+        }
+        // Fallback: hand the track URI to the system music player.
         val top = results.first()
         val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, top.third)
         val playIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -660,9 +953,12 @@ class PhoneCommandProcessor(private val context: Context) {
         return Regex("(?:\\+?91[\\s-]?)?[6-9]\\d{9}|\\+?\\d{10,13}").find(t)?.value?.replace(" ", "")?.replace("-", "")
     }
 
-    private suspend fun lookupRecipient(nameQuery: String): Pair<String, String>? {
-        if (!hasPermission(Manifest.permission.READ_CONTACTS)) return null
+    private suspend fun lookupRecipients(nameQuery: String): List<Pair<String, String>> {
+        if (!hasPermission(Manifest.permission.READ_CONTACTS)) return emptyList()
+        val queryText = nameQuery.trim()
+        if (queryText.isBlank()) return emptyList()
         return withContext(Dispatchers.IO) {
+            val found = LinkedHashMap<String, Pair<String, String>>()
             try {
                 val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
                 val projection = arrayOf(
@@ -670,40 +966,57 @@ class PhoneCommandProcessor(private val context: Context) {
                     ContactsContract.CommonDataKinds.Phone.NUMBER
                 )
                 val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
-                val args = arrayOf("%$nameQuery%")
+                val args = arrayOf("%$queryText%")
                 context.contentResolver.query(uri, projection, selection, args, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val name = cursor.getString(0) ?: nameQuery
-                        val number = cursor.getString(1) ?: ""
-                        if (number.isNotBlank()) Pair(name, number) else null
-                    } else {
-                        null
+                    val nameCol = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                    val numberCol = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    while (cursor.moveToNext() && found.size < 6) {
+                        val name = cursor.getString(nameCol)?.trim().orEmpty()
+                        val number = cursor.getString(numberCol)?.trim().orEmpty()
+                        val digits = number.filter { it.isDigit() }
+                        if (name.isBlank() || digits.length < 7) continue
+                        val key = "$name|${digits.takeLast(10)}"
+                        if (!found.containsKey(key)) {
+                            found[key] = Pair(name, number)
+                        }
                     }
                 }
             } catch (e: Exception) {
-                null
+                // Return whatever was collected.
+            }
+            // Exact (case-insensitive) name matches first, then partial matches.
+            val lowerQuery = queryText.lowercase(Locale("hi", "IN"))
+            found.values.sortedBy { option ->
+                val lowerName = option.first.lowercase(Locale("hi", "IN"))
+                when {
+                    lowerName == lowerQuery -> 0
+                    lowerName.startsWith(lowerQuery) -> 1
+                    else -> 2
+                }
             }
         }
     }
 
-    private suspend fun findRecipient(nameQuery: String, fullText: String): Pair<String, String>? {
+    private suspend fun findRecipients(nameQuery: String, fullText: String): List<Pair<String, String>> {
         val directNumber = findPhoneNumberInMessage(fullText)
-        if (directNumber != null) return Pair("Number $directNumber", directNumber)
-        lookupRecipient(nameQuery)?.let { return it }
+        if (directNumber != null) return listOf(Pair("Number $directNumber", directNumber))
+        val contacts = lookupRecipients(nameQuery)
+        if (contacts.isNotEmpty()) return contacts
         // Fallback: relation saved in memory (e.g. "पत्नी का नाम / नंबर").
         val memories = withContext(Dispatchers.IO) {
             try { memoryDao.searchMemories(nameQuery) } catch (e: Exception) { emptyList() }
         }
         for (memory in memories) {
             val number = Regex("(?:\\+?91[\\s-]?)?[6-9]\\d{9}").find(memory.content)?.value
-            if (number != null) return Pair(memory.title, number)
+            if (number != null) return listOf(Pair(memory.title, number))
             val nameMatch = Regex("(?:नाम|name)\\s*(?:है|is)?\\s*[:\\-]?\\s*([\\p{L}\\s]{2,40})").find(memory.content)
             val name = nameMatch?.groupValues?.getOrNull(1)?.trim()
             if (!name.isNullOrBlank()) {
-                lookupRecipient(name)?.let { return it }
+                val resolved = lookupRecipients(name)
+                if (resolved.isNotEmpty()) return resolved
             }
         }
-        return null
+        return emptyList()
     }
 
     private fun extractRecipientName(t: String): String {
@@ -725,13 +1038,23 @@ class PhoneCommandProcessor(private val context: Context) {
         if (name.isBlank() && findPhoneNumberInMessage(t) == null) {
             return CommandOutcome.Reply("किसे कॉल करना है? नाम बोलिए, जैसे 'राहुल को कॉल लगाओ'।")
         }
-        val recipient = findRecipient(name, t)
-            ?: return CommandOutcome.Reply(
+        val recipients = findRecipients(name, t)
+        if (recipients.isEmpty()) {
+            return CommandOutcome.Reply(
                 if (!hasPermission(Manifest.permission.READ_CONTACTS))
                     "'$name' का नंबर खोजने के लिए Contacts permission चाहिए। Settings > Permissions में Contacts allow करें, या नंबर बोलिए।"
                 else
                     "Contacts में '$name' नाम का कोई नंबर नहीं मिला। आप memory में '${name} का नंबर ...' याद रख सकते हैं या नंबर बोल सकते हैं।"
             )
+        }
+        if (recipients.size > 1) {
+            pendingChoice = ContactChoice("call", "", recipients)
+            val list = recipients.mapIndexed { index, item -> "${index + 1}. ${item.first} (${item.second})" }.joinToString("\n")
+            return CommandOutcome.Reply(
+                "'$name' नाम के कई contacts मिले:\n$list\nकृपया नाम या नंबर बोलिए (जैसे 'पहला'), या 'रद्द' कहिए।"
+            )
+        }
+        val recipient = recipients.first()
         return CommandOutcome.Confirm(
             "${recipient.first} (${recipient.second}) को कॉल लगाना है? हाँ या Confirm कहें।",
             PendingAction.Call(recipient.first, recipient.second)
@@ -774,12 +1097,22 @@ class PhoneCommandProcessor(private val context: Context) {
         if (name.isBlank() && findPhoneNumberInMessage(t) == null) {
             return CommandOutcome.Reply("किसे मैसेज भेजना है? नाम या नंबर बोलिए।")
         }
-        val recipient = findRecipient(name, t)
-            ?: return CommandOutcome.Reply(
+        val recipients = findRecipients(name, t)
+        if (recipients.isEmpty()) {
+            return CommandOutcome.Reply(
                 if (!hasPermission(Manifest.permission.READ_CONTACTS))
                     "Contacts permission के बिना '$name' का नंबर नहीं मिल सकता। Settings में Contacts allow करें या नंबर बोलिए।"
                 else "Contacts में '$name' नहीं मिला। नंबर बोलिए या memory में सेव करें।"
             )
+        }
+        if (recipients.size > 1) {
+            pendingChoice = ContactChoice("sms", body, recipients)
+            val list = recipients.mapIndexed { index, item -> "${index + 1}. ${item.first} (${item.second})" }.joinToString("\n")
+            return CommandOutcome.Reply(
+                "'$name' नाम के कई contacts मिले:\n$list\nकिसे SMS भेजना है? नाम या नंबर बोलिए, या 'रद्द' कहिए।"
+            )
+        }
+        val recipient = recipients.first()
         return CommandOutcome.Confirm(
             "${recipient.first} (${recipient.second}) को SMS भेजना है: \"${body.take(80)}\"? हाँ या Confirm कहें।",
             PendingAction.SendSms(recipient.first, recipient.second, body)
@@ -827,14 +1160,22 @@ class PhoneCommandProcessor(private val context: Context) {
         val name = extractRecipientName(parts.first + " को ")
         val body = parts.second.trim(' ', '।', '.')
         if (body.isBlank()) return CommandOutcome.Reply("WhatsApp मैसेज में क्या लिखना है? जैसे: 'राहुल को WhatsApp करो कि मैं आ रहा हूँ'।")
-        val recipient = findRecipient(name, t)
-        if (recipient == null && name.isNotBlank()) {
+        val recipients = findRecipients(name, t)
+        if (recipients.isEmpty() && name.isNotBlank()) {
             return CommandOutcome.Reply(
                 if (!hasPermission(Manifest.permission.READ_CONTACTS))
                     "Contacts permission चाहिए। Settings > Permissions में Contacts allow करें या नंबर बोलिए।"
                 else "Contacts में '$name' नहीं मिला।"
             )
         }
+        if (recipients.size > 1) {
+            pendingChoice = ContactChoice("whatsapp", body, recipients)
+            val list = recipients.mapIndexed { index, item -> "${index + 1}. ${item.first} (${item.second})" }.joinToString("\n")
+            return CommandOutcome.Reply(
+                "'$name' नाम के कई contacts मिले:\n$list\nकिसे WhatsApp मैसेज करना है? नाम या नंबर बोलिए, या 'रद्द' कहिए।"
+            )
+        }
+        val recipient = recipients.firstOrNull()
         return CommandOutcome.Confirm(
             "${recipient?.first ?: "WhatsApp contact"} को WhatsApp मैसेज तैयार करना है: \"${body.take(80)}\"? हाँ या Confirm कहें।",
             PendingAction.WhatsAppMessage(recipient?.first ?: "WhatsApp", recipient?.second, body)
@@ -1078,43 +1419,100 @@ class PhoneCommandProcessor(private val context: Context) {
         return if (ok) "Maps में '$place' का रास्ता खोल रही हूँ।" else "Maps नहीं खुल सका।"
     }
 
-    private fun handleSettings(t: String): String? {
-        val wantsSettings = containsAny(t, "settings", "सेटिंग", "सेटिंग्स", "खोलो", "open", "जाओ", "दिखाओ", "on", "ऑन", "off", "ऑफ")
-        if (!wantsSettings) return null
-        val intent: Intent = when {
-            containsAny(t, "wifi", "वाईफाई", "वाई-फाई", "वाई फाई", "wi-fi") ->
-                Intent(Settings.ACTION_WIFI_SETTINGS)
-            containsAny(t, "bluetooth", "ब्लूटूथ") -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
-            containsAny(t, "display", "डिस्प्ले", "screen") -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
-            containsAny(t, "sound settings", "साउंड सेटिंग", "आवाज़ सेटिंग") -> Intent(Settings.ACTION_SOUND_SETTINGS)
-            containsAny(t, "battery settings", "बैटरी सेटिंग", "battery saver") -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
-            containsAny(t, "location settings", "लोकेशन सेटिंग", "gps settings") -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
-            containsAny(t, "dnd", "do not disturb", "परेशान न करें") ->
-                Intent("android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS")
-            containsAny(t, "notification settings", "नोटिफिकेशन सेटिंग", "notifications") -> Intent("android.settings.APP_NOTIFICATION_SETTINGS").apply {
-                putExtra("android.provider.extra.APP_PACKAGE", context.packageName)
+    private fun openSettingsTarget(t: String): String {
+        val isBluetooth = containsAny(t, "bluetooth", "ब्लूटूथ")
+        val isWifi = containsAny(t, "wifi", "वाईफाई", "वाई-फाई", "वाई फाई", "wi-fi")
+        val toggleIntent = containsAny(t, "चालू", "बंद", "on", "off", "ऑन", "ऑफ", "enable", "disable", "करो", "कर दो")
+
+        if (isBluetooth) {
+            val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+            val ok = launch(intent)
+            return if (ok) {
+                "Bluetooth Settings खोल दी हैं। Android की सुरक्षा नीति के कारण ऐप सीधे Bluetooth On/Off नहीं कर सकता — यहाँ से Toggle कर दीजिए।"
+            } else {
+                "Bluetooth Settings नहीं खुल सकी।"
             }
-            containsAny(t, "app settings", "ऐप सेटिंग", "application settings") -> Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:${context.packageName}")
+        }
+        if (isWifi) {
+            val intent = if (Build.VERSION.SDK_INT >= 29) {
+                Intent(Settings.Panel.ACTION_WIFI)
+            } else {
+                Intent(Settings.ACTION_WIFI_SETTINGS)
+            }
+            val ok = if (Build.VERSION.SDK_INT >= 29 && toggleIntent) {
+                launch(intent)
+            } else {
+                launch(Intent(Settings.ACTION_WIFI_SETTINGS))
+            }
+            return if (ok) {
+                "Wi-Fi Settings/Panel खोल दिया है। Android 10+ पर ऐप सीधे Wi-Fi On/Off नहीं कर सकता — यहाँ से Toggle कर दीजिए।"
+            } else {
+                "Wi-Fi Settings नहीं खुल सकी।"
+            }
+        }
+        return when {
+            containsAny(t, "display", "डिस्प्ले", "screen") -> launchWithLabel(
+                Intent(Settings.ACTION_DISPLAY_SETTINGS), "Display Settings खोल दी हैं।"
             )
-            containsAny(t, "settings", "सेटिंग", "सेटिंग्स") -> Intent(Settings.ACTION_SETTINGS)
-            else -> return null
+            containsAny(t, "sound settings", "साउंड सेटिंग", "आवाज़ सेटिंग", "sound") -> launchWithLabel(
+                Intent(Settings.ACTION_SOUND_SETTINGS), "Sound Settings खोल दी हैं।"
+            )
+            containsAny(t, "battery settings", "बैटरी सेटिंग", "battery saver", "battery saving", "बैटरी सेविंग", "battery optimization") -> launchWithLabel(
+                Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), "Battery Settings खोल दी हैं।"
+            )
+            containsAny(t, "location settings", "लोकेशन सेटिंग", "gps settings", "location") -> launchWithLabel(
+                Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), "Location Settings खोल दी हैं।"
+            )
+            containsAny(t, "brightness", "ब्राइटनेस", "चमक") -> launchWithLabel(
+                Intent(Settings.ACTION_DISPLAY_SETTINGS), "Display/Brightness Settings खोल दी हैं।"
+            )
+            containsAny(t, "dnd", "do not disturb", "परेशान न करें") -> launchWithLabel(
+                Intent("android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS"),
+                "Do Not Disturb access Settings खोल दी हैं।"
+            )
+            containsAny(t, "notification settings", "नोटिफिकेशन सेटिंग", "notifications", "notification") -> launchWithLabel(
+                Intent("android.settings.APP_NOTIFICATION_SETTINGS").apply {
+                    putExtra("android.provider.extra.APP_PACKAGE", context.packageName)
+                },
+                "Notification Settings खोल दी हैं।"
+            )
+            containsAny(t, "app settings", "ऐप सेटिंग", "application settings") -> launchWithLabel(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${context.packageName}")
+                ),
+                "App Settings खोल दी हैं।"
+            )
+            else -> launchWithLabel(Intent(Settings.ACTION_SETTINGS), "Settings खोल दी हैं।")
         }
-        val ok = launch(intent)
-        if (!ok) return "Settings खोलने में समस्या आई।"
-        val label = when {
-            t.contains("wifi") || t.contains("वाई") -> "Wi-Fi Settings खोल दी हैं। Wi-Fi On/Off यहाँ से करें।"
-            t.contains("bluetooth") || t.contains("ब्लूटूथ") -> "Bluetooth Settings खोल दी हैं।"
-            t.contains("dnd") || t.contains("disturb") -> "Do Not Disturb access Settings खोल दी हैं।"
-            else -> "Settings खोल दी हैं।"
-        }
-        return label
+    }
+
+    private fun launchWithLabel(intent: Intent, success: String): String =
+        if (launch(intent)) success else "Settings खोलने में समस्या आई।"
+
+    private fun handleSettings(t: String): String? {
+        val mentionsSettings = containsAny(t, "settings", "सेटिंग", "सेटिंग्स", "setting")
+        val mentionsKnownPanel = containsAny(
+            t, "wifi", "वाईफाई", "वाई-फाई", "वाई फाई", "wi-fi", "bluetooth", "ब्लूटूथ",
+            "display", "डिस्प्ले", "dnd", "do not disturb", "परेशान न करें",
+            "बैटरी", "battery", "sound", "साउंड", "location", "लोकेशन", "brightness", "ब्राइटनेस", "चमक"
+        )
+        val wantsVerb = containsAny(
+            t, "खोलो", "खोल", "open", "जाओ", "दिखाओ", "चालू", "बंद", "on", "off", "ऑन", "ऑफ", "करो", "कर दो"
+        )
+        if (!mentionsSettings && !mentionsKnownPanel) return null
+        if (!mentionsSettings && !wantsVerb) return null
+        // Do not hijack app launch commands like "Settings app खोलो" handled here intentionally,
+        // but avoid catching brightness/volume first (they are handled earlier in handle()).
+        return openSettingsTarget(t)
     }
 
     private fun isOpenCommand(t: String): Boolean {
-        return containsAny(t, "खोलो", "खोल दो", "open ", "launch", "चालू करो", "शुरू करो", "start ") ||
-            listOf("whatsapp", "youtube", "chrome", "instagram", "camera", "कैमरा", "gallery", "गैलरी").contains(t.trim())
+        return containsAny(
+            t, "खोलो", "खोल दो", "open ", "launch", "चालू करो", "शुरू करो", "start ",
+            "installed apps", "apps list", "app list", "सभी apps", "कौन से apps", "ऐप्स की सूची",
+            "इंस्टॉल apps", "सभी ऐप", "कौन से ऐप"
+        ) || listOf("whatsapp", "youtube", "chrome", "instagram", "camera", "कैमरा", "gallery", "गैलरी").contains(t.trim())
     }
 
     private suspend fun handleAppLaunch(raw: String, t: String): String? {
@@ -1142,6 +1540,10 @@ class PhoneCommandProcessor(private val context: Context) {
             )
             return if (ok) "Messages app खोल रही हूँ।" else "Messages app नहीं मिला।"
         }
+        val wantsInstalledList = containsAny(
+            t, "installed apps", "apps list", "app list", "सभी apps", "कौन से apps", "ऐप्स की सूची",
+            "इंस्टॉल apps", "सभी ऐप", "कौन से ऐप"
+        )
         var query = t
         val removeWords = listOf(
             "पूजा", "pooja", "open", "खोलो", "खोल", "दो", "launch", "start", "चालू", "करो", "कर", "शुरू",
@@ -1149,6 +1551,12 @@ class PhoneCommandProcessor(private val context: Context) {
         )
         for (word in removeWords) query = query.replace(word, " ")
         query = query.replace(Regex("\\s+"), " ").trim()
+        if (wantsInstalledList) {
+            val apps = withContext(Dispatchers.IO) { installedApps() }
+            if (apps.isEmpty()) return "इस फोन की installed apps सूची नहीं मिल सकी।"
+            val names = apps.take(25).joinToString(", ") { it.first }
+            return "इस फोन में ये apps मिले: $names"
+        }
         if (query.isBlank()) return null
 
         val aliases = mapOf(
@@ -1171,32 +1579,51 @@ class PhoneCommandProcessor(private val context: Context) {
                 if (launchIntent != null && launch(launchIntent)) return "ऐप खोल रही हूँ: $alias"
             }
         }
-        val apps = withContext(Dispatchers.IO) {
-            try {
-                val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                context.packageManager.queryIntentActivities(intent, 0).mapNotNull { info ->
-                    val label = info.loadLabel(context.packageManager)?.toString() ?: return@mapNotNull null
-                    Triple(label, info.activityInfo.packageName, info.activityInfo.name)
-                }
-            } catch (e: Exception) {
-                emptyList()
-            }
-        }
+        val apps = withContext(Dispatchers.IO) { installedApps() }
         val lowerQuery = query.lowercase()
+        val labelAliases = mapOf(
+            "कैलकुलेटर" to "calcul", "calculator" to "calcul",
+            "घड़ी" to "clock", "clock" to "clock",
+            "कैलेंडर" to "calendar", "calendar" to "calendar",
+            "कॉन्टैक्ट" to "contact", "कॉन्टैक्ट्स" to "contact", "contacts" to "contact", "संपर्क" to "contact",
+            "फाइल" to "file", "फाइल्स" to "file", "files" to "file",
+            "सेटिंग" to "settings", "सेटिंग्स" to "settings",
+            "म्यूजिक" to "music", "संगीत" to "music",
+            "गैलरी" to "gallery", "photos" to "photo", "फोटो" to "photo",
+            "मैसेज" to "messag", "मैसेजेस" to "messag",
+            "क्रोम" to "chrome", "ब्राउज़र" to "browser", "browser" to "browser",
+            "प्ले स्टोर" to "play store", "playstore" to "play store",
+            "नोट्स" to "notes", "notes" to "notes", "नोट" to "notes",
+            "कैमरा" to "camera"
+        )
+        val translatedQuery = labelAliases.entries.firstOrNull { (alias, _) ->
+            query.equals(alias, ignoreCase = true) || lowerQuery.contains(alias)
+        }?.value
         val match = apps.firstOrNull { it.first.equals(query, ignoreCase = true) }
             ?: apps.firstOrNull { it.first.lowercase().contains(lowerQuery) }
             ?: apps.firstOrNull { lowerQuery.contains(it.first.lowercase()) && it.first.length >= 4 }
+            ?: translatedQuery?.let { key ->
+                apps.firstOrNull { it.first.lowercase().contains(key) }
+            }
         if (match != null) {
             val launchIntent = context.packageManager.getLaunchIntentForPackage(match.second) ?: Intent().apply {
                 setClassName(match.second, match.third)
             }
             return if (launch(launchIntent)) "ऐप खोल रही हूँ: ${match.first}" else "${match.first} खोलने में समस्या आई।"
         }
-        if (containsAny(t, "सभी apps", "installed apps", "कौन से apps", "ऐप्स की सूची", "apps list")) {
-            val names = apps.take(25).joinToString(", ") { it.first }
-            return "इस फोन में ये apps मिले: $names"
+        return "'$query' नाम का कोई app नहीं मिला। कहिए 'installed apps की सूची बताओ' तो मैं सूची बता दूँगी।"
+    }
+
+    private fun installedApps(): List<Triple<String, String, String>> {
+        return try {
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            context.packageManager.queryIntentActivities(intent, 0).mapNotNull { info ->
+                val label = info.loadLabel(context.packageManager)?.toString() ?: return@mapNotNull null
+                Triple(label, info.activityInfo.packageName, info.activityInfo.name)
+            }.distinctBy { it.second }.sortedBy { it.first.lowercase() }
+        } catch (e: Exception) {
+            emptyList()
         }
-        return "'$query' नाम का कोई app नहीं मिला।"
     }
 
     private suspend fun fetchWeatherReply(): String {
@@ -1235,27 +1662,8 @@ class PhoneCommandProcessor(private val context: Context) {
         }
     }
 
-    private fun getLocationOrDefault(): Pair<Double, Double> {
-        try {
-            if (hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) ||
-                hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
-            ) {
-                val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-                val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
-                for (provider in providers) {
-                    try {
-                        val loc = lm.getLastKnownLocation(provider)
-                        if (loc != null) return Pair(loc.latitude, loc.longitude)
-                    } catch (e: Exception) {
-                        // try next provider
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            // use default
-        }
-        return Pair(28.6139, 77.2090) // New Delhi
-    }
+    private fun getLocationOrDefault(): Pair<Double, Double> =
+        getLocationOrNull() ?: Pair(28.6139, 77.2090) // New Delhi fallback for weather only
 
     private fun weatherDescription(code: Int): String = when (code) {
         0 -> "साफ आसमान"
@@ -1271,7 +1679,7 @@ class PhoneCommandProcessor(private val context: Context) {
         else -> "सामान्य"
     }
 
-    private class MathExpressionEvaluator(private val input: String) {
+    class MathExpressionEvaluator(private val input: String) {
         private var pos = 0
 
         fun evaluate(): Double? {
