@@ -32,17 +32,17 @@ class AdditionalViewModel(application: Application) : AndroidViewModel(applicati
         // we provide local mutable state fallback or live database integration.
         repository = AdditionalRepository(
             noteDao = object : NoteDao {
-                override fun getAllNotes() = kotlinx.coroutines.flow.flowOf(emptyList())
+                override fun getAllNotes() = kotlinx.coroutines.flow.flowOf(emptyList<NoteEntity>())
                 override suspend fun insertNote(note: NoteEntity) {}
                 override suspend fun deleteNote(note: NoteEntity) {}
             },
             reminderDao = object : ReminderDao {
-                override fun getAllReminders() = kotlinx.coroutines.flow.flowOf(emptyList())
+                override fun getAllReminders() = kotlinx.coroutines.flow.flowOf(emptyList<ReminderEntity>())
                 override suspend fun insertReminder(reminder: ReminderEntity) {}
                 override suspend fun deleteReminder(reminder: ReminderEntity) {}
             },
             moodDao = object : MoodDao {
-                override fun getAllMoods() = kotlinx.coroutines.flow.flowOf(emptyList())
+                override fun getAllMoods() = kotlinx.coroutines.flow.flowOf(emptyList<MoodEntity>())
                 override suspend fun insertMood(mood: MoodEntity) {}
                 override suspend fun deleteMood(mood: MoodEntity) {}
             }

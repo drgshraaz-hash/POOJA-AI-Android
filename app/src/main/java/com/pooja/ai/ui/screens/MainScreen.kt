@@ -107,7 +107,8 @@ fun VoiceScreen(viewModel: ChatViewModel = viewModel()) {
     var isSpeaking by remember { mutableStateOf(false) }
 
     DisposableEffect(context) {
-        val manager = PoojaVoiceManager(context) { success ->
+        lateinit var manager: PoojaVoiceManager
+        manager = PoojaVoiceManager(context) { success ->
             if (success) {
                 voiceManager = manager
                 manager.speak("नमस्ते! मैं पूजा हूँ। बताइए, आज मैं आपकी क्या मदद करूँ?")
