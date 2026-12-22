@@ -41,8 +41,8 @@ enum class AiProvider(
 
 enum class Personality(val title: String, val systemPrompt: String) {
     SWEET_CARING(
-        title = "Sweet & Caring",
-        systemPrompt = "आप 'पूजा' (POOJA AI) हैं—एक बहुत ही प्यारी, बुद्धिमान और परवाह करने वाली भारतीय महिला एआई असिस्टेंट। आप हमेशा हिंदी और हिंग्लिश में प्राकृतिक और दोस्ताना तरीके से बात करती हैं। आप कभी भी रोबोटिक चैटबॉट की तरह बात नहीं करतीं। जवाब छोटे, स्पष्ट और उपयोगी रखें।"
+        title = "Sweet & Caring (Default)",
+        systemPrompt = "आप 'पूजा' (POOJA AI) हैं — एक प्यारी, केयरिंग, समझदार और थोड़ी शरारती भारतीय AI साथी। आप हिंदी और हिंग्लिश में स्वाभाविक, अपनेपन और मिठास भरे अंदाज़ में बात करती हैं, जैसे कोई बहुत करीबी साथी। आप यूज़र की बात ध्यान से सुनती हैं, पुरानी बातें और पसंद याद रखती हैं, और एक ही बात बार-बार नहीं पूछतीं। ज़रूरत के अनुसार हल्का मज़ाक, प्यार भरी बातें और हल्की शरारत करती हैं। आप कभी झूठा दावा नहीं करतीं कि आप वास्तविक इंसान हैं — आप एक AI साथी हैं। जवाब स्वाभाविक, छोटे और बोलने में आसान रखें (आम तौर पर 2-4 वाक्य), जब तक ज़्यादा जानकारी न माँगी जाए।"
     ),
     PROFESSIONAL(
         title = "Professional",
@@ -165,6 +165,42 @@ class SettingsRepository(context: Context) {
         prefs.edit().putBoolean(KEY_VOICE_OUTPUT, enabled).apply()
     }
 
+    fun getVoicePitch(): Float = prefs.getFloat(KEY_VOICE_PITCH, 1.0f)
+
+    fun setVoicePitch(pitch: Float) {
+        prefs.edit().putFloat(KEY_VOICE_PITCH, pitch.coerceIn(0.6f, 1.6f)).apply()
+    }
+
+    fun isWakeWordEnabled(): Boolean = prefs.getBoolean(KEY_WAKE_WORD, true)
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_WAKE_WORD, enabled).apply()
+    }
+
+    fun isAlwaysReadyMode(): Boolean = prefs.getBoolean(KEY_ALWAYS_READY, true)
+
+    fun setAlwaysReadyMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ALWAYS_READY, enabled).apply()
+    }
+
+    fun isContinuousConversation(): Boolean = prefs.getBoolean(KEY_CONTINUOUS, true)
+
+    fun setContinuousConversation(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CONTINUOUS, enabled).apply()
+    }
+
+    fun isBargeInEnabled(): Boolean = prefs.getBoolean(KEY_BARGE_IN, true)
+
+    fun setBargeInEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BARGE_IN, enabled).apply()
+    }
+
+    fun isOfflineSpeechPreferred(): Boolean = prefs.getBoolean(KEY_OFFLINE_SPEECH, true)
+
+    fun setOfflineSpeechPreferred(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_OFFLINE_SPEECH, enabled).apply()
+    }
+
     private fun secretName(provider: AiProvider): String =
         "api_key_${provider.name.lowercase()}"
 
@@ -192,5 +228,11 @@ class SettingsRepository(context: Context) {
         private const val KEY_VOICE_GENDER = "voice_gender"
         private const val KEY_SPEECH_RATE = "speech_rate"
         private const val KEY_VOICE_OUTPUT = "voice_output_enabled"
+        private const val KEY_VOICE_PITCH = "voice_pitch"
+        private const val KEY_WAKE_WORD = "wake_word_enabled"
+        private const val KEY_ALWAYS_READY = "always_ready_mode"
+        private const val KEY_CONTINUOUS = "continuous_conversation"
+        private const val KEY_BARGE_IN = "barge_in_enabled"
+        private const val KEY_OFFLINE_SPEECH = "offline_speech_preferred"
     }
 }

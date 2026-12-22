@@ -1,6 +1,15 @@
 package com.pooja.ai.ui.screens
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,7 +35,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.pooja.ai.assistant.AssistantLauncher
 import com.pooja.ai.data.settings.AiProvider
 import com.pooja.ai.data.settings.Personality
 import com.pooja.ai.data.settings.SettingsRepository
@@ -42,6 +53,7 @@ import com.pooja.ai.viewmodel.ConnectionStatus
 import com.pooja.ai.viewmodel.MemoryViewModel
 import com.pooja.ai.viewmodel.ProviderUiState
 import com.pooja.ai.viewmodel.SettingsViewModel
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,12 +70,47 @@ fun SettingsScreen(
 
     var ttsReady by remember { mutableStateOf(false) }
     var testManager by remember { mutableStateOf<PoojaVoiceManager?>(null) }
+    var permissionTick by remember { mutableStateOf(0) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val micNow = isGranted(context, Manifest.permission.RECORD_AUDIO)
+        feedback = when {
+            result[Manifest.permission.RECORD_AUDIO] == true || micNow ->
+                "Microphone अनुमति मिल गई। अब Home पर Assistant चालू करें।"
+            result.isNotEmpty() -> "अनुमति स्थिति अपडेट हुई।"
+            else -> ""
+        }
+        if (micNow && settingsViewModel.alwaysReadyMode && settingsViewModel.wakeWordEnabled) {
+            AssistantLauncher.start(context)
+        }
+    }
+
+    fun requestPermissions(vararg permissions: String) {
+        try {
+            permissionLauncher.launch(arrayOf(*permissions))
+        } catch (e: Exception) {
+            feedback = "Permission dialog नहीं खुल सका।"
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1500)
+            permissionTick++
+        }
+    }
 
     DisposableEffect(context) {
         lateinit var manager: PoojaVoiceManager
         manager = PoojaVoiceManager(context) { success ->
             if (success) {
-                manager.configure(settingsViewModel.voiceGender, settingsViewModel.speechRate)
+                manager.configure(
+                    settingsViewModel.voiceGender,
+                    settingsViewModel.speechRate,
+                    settingsViewModel.voicePitch
+                )
                 testManager = manager
                 ttsReady = true
             }
@@ -238,11 +285,29 @@ fun SettingsScreen(
                         )
                     )
 
+                    Text(
+                        text = "Voice Pitch: ${String.format("%.1f", settingsViewModel.voicePitch)}",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Slider(
+                        value = settingsViewModel.voicePitch,
+                        onValueChange = { settingsViewModel.updateVoicePitch(it) },
+                        valueRange = 0.6f..1.6f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                        )
+                    )
+
                     OutlinedButton(
                         onClick = {
                             testManager?.configure(
                                 settingsViewModel.voiceGender,
-                                settingsViewModel.speechRate
+                                settingsViewModel.speechRate,
+                                settingsViewModel.voicePitch
                             )
                             testManager?.speak("नमस्ते! मैं पूजा हूँ। यह मेरी आवाज़ है।")
                         },
@@ -266,6 +331,165 @@ fun SettingsScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                }
+
+                // ---------------- ASSISTANT / HANDS-FREE SETTINGS ----------------
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    SettingsSectionTitle(
+                        icon = Icons.Default.Mic,
+                        title = "Assistant & Wake Word",
+                        subtitle = "Hands-free, Continuous Conversation, Barge-in"
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    ToggleRow(
+                        title = "Wake Word",
+                        subtitle = "\"Hey POOJA\" / \"सुनो पूजा\" बोलने पर अपने-आप सुनना शुरू करें",
+                        checked = settingsViewModel.wakeWordEnabled,
+                        onCheckedChange = { settingsViewModel.updateWakeWordEnabled(it) }
+                    )
+                    ToggleRow(
+                        title = "Always Ready",
+                        subtitle = "Assistant चालू रहने पर बैकग्राउंड में तैयार रहे (reboot के बाद OS अनुमति दे तो)",
+                        checked = settingsViewModel.alwaysReadyMode,
+                        onCheckedChange = { settingsViewModel.updateAlwaysReadyMode(it) }
+                    )
+                    ToggleRow(
+                        title = "Continuous Conversation",
+                        subtitle = "जवाब के बाद Wake Word दोबारा बोले बिना सीधे बात जारी रखें",
+                        checked = settingsViewModel.continuousConversation,
+                        onCheckedChange = { settingsViewModel.updateContinuousConversation(it) }
+                    )
+                    ToggleRow(
+                        title = "Barge-in (बीच में रोकना)",
+                        subtitle = "पूजा बोलते समय आप बोलें तो आवाज़ रुक जाए (डिवाइस के echo-cancellation पर निर्भर)",
+                        checked = settingsViewModel.bargeInEnabled,
+                        onCheckedChange = { settingsViewModel.updateBargeInEnabled(it) }
+                    )
+                    ToggleRow(
+                        title = "Offline Speech Preferred",
+                        subtitle = "जहाँ उपलब्ध हो, Android On-device Speech Recognition (ऑफलाइन) पहले इस्तेमाल करें",
+                        checked = settingsViewModel.offlineSpeechPreferred,
+                        onCheckedChange = { settingsViewModel.updateOfflineSpeechPreferred(it) }
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Offline Speech Model: यह ऐप Android के On-device Speech Recognizer (API 31+) और EXTRA_PREFER_OFFLINE का उपयोग करता है। भरोसेमंद ऑफलाइन पहचान के लिए फोन की Settings > Google > Voice & Input / Speech में Hindi offline speech model डाउनलोड करें।\n\nOffline AI Model: इस बिल्ड में अलग से कोई बड़ा Local LLM डाउनलोड नहीं होता (फ़ोन की जगह/परफ़ॉर्मेंस और विश्वसनीयता के कारण)। इंटरनेट बंद होने पर बिल्ट-इन Offline Phone Commands और बेसिक बातचीत काम करती है — पूरी AI बातचीत के लिए इंटरनेट चालू करें। ऑफलाइन में कोई नकली/गढ़ा हुआ जवाब नहीं दिया जाता।",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
+                }
+
+                // ---------------- PERMISSIONS & PRIVACY ----------------
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    SettingsSectionTitle(
+                        icon = Icons.Default.Shield,
+                        title = "Permissions & Privacy",
+                        subtitle = "हर अनुमति आपकी मर्ज़ी से — बिना बताए माइक कभी नहीं"
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    val tick = permissionTick
+                    val micGranted = remember(tick) { isGranted(context, Manifest.permission.RECORD_AUDIO) }
+                    val notifGranted = remember(tick) {
+                        Build.VERSION.SDK_INT < 33 || isGranted(context, Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    val contactsGranted = remember(tick) { isGranted(context, Manifest.permission.READ_CONTACTS) }
+                    val callGranted = remember(tick) { isGranted(context, Manifest.permission.CALL_PHONE) }
+                    val smsGranted = remember(tick) { isGranted(context, Manifest.permission.SEND_SMS) }
+                    val mediaPermission = if (Build.VERSION.SDK_INT >= 33) {
+                        Manifest.permission.READ_MEDIA_AUDIO
+                    } else {
+                        Manifest.permission.READ_EXTERNAL_STORAGE
+                    }
+                    val mediaGranted = remember(tick) { isGranted(context, mediaPermission) }
+                    val cameraGranted = remember(tick) { isGranted(context, Manifest.permission.CAMERA) }
+                    val locationGranted = remember(tick) {
+                        isGranted(context, Manifest.permission.ACCESS_FINE_LOCATION) ||
+                            isGranted(context, Manifest.permission.ACCESS_COARSE_LOCATION)
+                    }
+                    val writeSettingsGranted = remember(tick) { Settings.System.canWrite(context) }
+                    val batteryExempt = remember(tick) { isIgnoringBatteryOptimizations(context) }
+
+                    PermissionRow(
+                        title = "Microphone",
+                        description = "Wake Word, Voice Commands और Voice Chat के लिए ज़रूरी",
+                        granted = micGranted,
+                        onRequest = {
+                            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+                            if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+                            requestPermissions(*perms.toTypedArray())
+                        }
+                    )
+                    PermissionRow(
+                        title = "Notifications",
+                        description = "Listening स्थिति और Pause/Listen/Stop बटन दिखाने के लिए (Android 13+)",
+                        granted = notifGranted,
+                        onRequest = { requestPermissions(Manifest.permission.POST_NOTIFICATIONS) }
+                    )
+                    PermissionRow(
+                        title = "Contacts",
+                        description = "नाम बोलकर Call / SMS / WhatsApp के लिए नंबर खोजने हेतु",
+                        granted = contactsGranted,
+                        onRequest = { requestPermissions(Manifest.permission.READ_CONTACTS) }
+                    )
+                    PermissionRow(
+                        title = "Phone (Call)",
+                        description = "Confirm के बाद सीधे कॉल लगाने के लिए; बिना अनुमति Dialer खुलता है",
+                        granted = callGranted,
+                        onRequest = { requestPermissions(Manifest.permission.CALL_PHONE) }
+                    )
+                    PermissionRow(
+                        title = "SMS",
+                        description = "Confirm के बाद सीधे SMS भेजने के लिए; बिना अनुमति SMS app में draft खुलता है",
+                        granted = smsGranted,
+                        onRequest = { requestPermissions(Manifest.permission.SEND_SMS) }
+                    )
+                    PermissionRow(
+                        title = "Music / Audio",
+                        description = "फोन के local गाने खोजने और चलाने के लिए",
+                        granted = mediaGranted,
+                        onRequest = { requestPermissions(mediaPermission) }
+                    )
+                    PermissionRow(
+                        title = "Camera",
+                        description = "Camera app खोलने और फोटो खींचने के लिए (आपकी अनुमति से)",
+                        granted = cameraGranted,
+                        onRequest = { requestPermissions(Manifest.permission.CAMERA) }
+                    )
+                    PermissionRow(
+                        title = "Location",
+                        description = "मौसम आपकी जगह के अनुसार बताने के लिए (नहीं देने पर दिल्ली डिफ़ॉल्ट)",
+                        granted = locationGranted,
+                        onRequest = {
+                            requestPermissions(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                            )
+                        }
+                    )
+                    PermissionRow(
+                        title = "Modify system settings (Brightness)",
+                        description = "Brightness बदलने के लिए — Settings पेज खुलेगा, वहाँ POOJA AI को Allow करें",
+                        granted = writeSettingsGranted,
+                        requestLabel = "खोलें",
+                        onRequest = { openWriteSettings(context) { feedback = it } }
+                    )
+                    PermissionRow(
+                        title = "Battery Optimization से छूट",
+                        description = "Always Ready / Wake Word बैकग्राउंड में टिका रहे — अनुशंसित, आपकी अनुमति से",
+                        granted = batteryExempt,
+                        requestLabel = "गाइड खोलें",
+                        onRequest = { openBatterySettings(context) { feedback = it } }
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "ज़रूरी नोट: Android 14+ पर OS कभी-कभी बैकग्राउंड/reboot से Microphone Foreground Service शुरू नहीं करने देता — उस स्थिति में ऐप खोलते ही Assistant शुरू हो जाता है। Listening हमेशा Notification और स्क्रीन पर दिखता है; Pause और Stop हमेशा उपलब्ध हैं।\n\nPrivacy: API Keys फोन के Keystore में एन्क्रिप्ट होकर रहती हैं और GitHub पर कभी नहीं भेजी जातीं। Calls / SMS / WhatsApp भेजने और यादें/चैट/नोट्स मिटाने से पहले हमेशा Confirm पूछा जाता है। Contacts, Location और Media डेटा सिर्फ़ आपके कमांड पूरे करने के लिए फोन पर ही इस्तेमाल होता है।",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
                 }
 
                 // ---------------- ADDITIONAL SETTINGS ----------------
@@ -484,9 +708,9 @@ fun SettingsScreen(
                                 try {
                                     context.packageManager
                                         .getPackageInfo(context.packageName, 0)
-                                        .versionName ?: "2.2.0"
+                                        .versionName ?: "3.0.0"
                                 } catch (e: Exception) {
-                                    "2.2.0"
+                                    "3.0.0"
                                 }
                             }
                             Text(
@@ -966,5 +1190,157 @@ private fun SelectablePill(
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
             maxLines = 1
         )
+    }
+}
+
+private fun isGranted(context: Context, permission: String): Boolean =
+    ContextCompat.checkSelfPermission(context, permission) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
+
+private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    return try {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        pm.isIgnoringBatteryOptimizations(context.packageName)
+    } catch (e: Exception) {
+        false
+    }
+}
+
+private fun openWriteSettings(context: Context, onMessage: (String) -> Unit) {
+    try {
+        context.startActivity(
+            Intent(
+                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            )
+        )
+    } catch (e: Exception) {
+        onMessage("System settings पेज नहीं खुल सका।")
+    }
+}
+
+private fun openBatterySettings(context: Context, onMessage: (String) -> Unit) {
+    try {
+        if (isIgnoringBatteryOptimizations(context)) {
+            onMessage("बैटरी अनुकूलन से छूट पहले से है।")
+            return
+        }
+        context.startActivity(
+            Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:${context.packageName}")
+            )
+        )
+    } catch (e: Exception) {
+        try {
+            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        } catch (e2: Exception) {
+            onMessage("Battery optimization सेटिंग पेज नहीं खुल सका।")
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp)
+        ) {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = subtitle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 10.sp
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        )
+    }
+}
+
+@Composable
+private fun PermissionRow(
+    title: String,
+    description: String,
+    granted: Boolean,
+    onRequest: () -> Unit,
+    requestLabel: String = "Allow करें"
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(
+                    if (granted) {
+                        if (isDarkPremiumTheme()) NeonGreen else Color(0xFF0B8F63)
+                    } else {
+                        Color(0xFFFFC857)
+                    }
+                )
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = description,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 10.sp
+            )
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        if (granted) {
+            Text(
+                text = "Allowed",
+                color = if (isDarkPremiumTheme()) NeonGreen else Color(0xFF0B8F63),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        } else {
+            OutlinedButton(
+                onClick = onRequest,
+                shape = RoundedCornerShape(50),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary)
+            ) {
+                Text(requestLabel, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
     }
 }

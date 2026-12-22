@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.pooja.ai.assistant.AssistantLauncher
 import com.pooja.ai.data.repository.AiRepository
 import com.pooja.ai.data.settings.AiProvider
 import com.pooja.ai.data.settings.ApiConfig
@@ -56,6 +57,24 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         private set
 
     var voiceOutputEnabled by mutableStateOf(repository.isVoiceOutputEnabled())
+        private set
+
+    var voicePitch by mutableStateOf(repository.getVoicePitch())
+        private set
+
+    var wakeWordEnabled by mutableStateOf(repository.isWakeWordEnabled())
+        private set
+
+    var alwaysReadyMode by mutableStateOf(repository.isAlwaysReadyMode())
+        private set
+
+    var continuousConversation by mutableStateOf(repository.isContinuousConversation())
+        private set
+
+    var bargeInEnabled by mutableStateOf(repository.isBargeInEnabled())
+        private set
+
+    var offlineSpeechPreferred by mutableStateOf(repository.isOfflineSpeechPreferred())
         private set
 
     private fun createInitialStates(): Map<AiProvider, ProviderUiState> {
@@ -296,15 +315,61 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun updateVoiceGender(gender: String) {
         voiceGender = gender
         repository.setVoiceGender(gender)
+        notifyAssistant()
     }
 
     fun updateSpeechRate(rate: Float) {
         speechRate = rate.coerceIn(0.5f, 2.0f)
         repository.setSpeechRate(speechRate)
+        notifyAssistant()
     }
 
     fun updateVoiceOutputEnabled(enabled: Boolean) {
         voiceOutputEnabled = enabled
         repository.setVoiceOutputEnabled(enabled)
+        notifyAssistant()
+    }
+
+    fun updateVoicePitch(pitch: Float) {
+        voicePitch = pitch.coerceIn(0.6f, 1.6f)
+        repository.setVoicePitch(voicePitch)
+        notifyAssistant()
+    }
+
+    fun updateWakeWordEnabled(enabled: Boolean) {
+        wakeWordEnabled = enabled
+        repository.setWakeWordEnabled(enabled)
+        notifyAssistant()
+    }
+
+    fun updateAlwaysReadyMode(enabled: Boolean) {
+        alwaysReadyMode = enabled
+        repository.setAlwaysReadyMode(enabled)
+    }
+
+    fun updateContinuousConversation(enabled: Boolean) {
+        continuousConversation = enabled
+        repository.setContinuousConversation(enabled)
+        notifyAssistant()
+    }
+
+    fun updateBargeInEnabled(enabled: Boolean) {
+        bargeInEnabled = enabled
+        repository.setBargeInEnabled(enabled)
+        notifyAssistant()
+    }
+
+    fun updateOfflineSpeechPreferred(enabled: Boolean) {
+        offlineSpeechPreferred = enabled
+        repository.setOfflineSpeechPreferred(enabled)
+        notifyAssistant()
+    }
+
+    private fun notifyAssistant() {
+        try {
+            AssistantLauncher.refreshIfActive(getApplication())
+        } catch (e: Exception) {
+            // Service may not be running.
+        }
     }
 }

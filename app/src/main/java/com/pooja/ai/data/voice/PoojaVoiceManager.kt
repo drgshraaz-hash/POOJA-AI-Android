@@ -2,6 +2,7 @@ package com.pooja.ai.data.voice
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import java.util.Locale
 
@@ -10,6 +11,9 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
     private var tts: TextToSpeech? = null
     private var gender: String = "female"
     private var speechRate: Float = 1.0f
+    private var pitch: Float = 1.0f
+    private var currentUtteranceId: String? = null
+    private var onDoneCallback: (() -> Unit)? = null
 
     var isInitialized = false
         private set
@@ -24,6 +28,40 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
                 }
                 applyPreferredVoice()
                 tts?.setSpeechRate(speechRate)
+                tts?.setPitch(pitch)
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        // speaking started
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        if (utteranceId != null && utteranceId == currentUtteranceId) {
+                            val callback = onDoneCallback
+                            onDoneCallback = null
+                            currentUtteranceId = null
+                            callback?.invoke()
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        if (utteranceId != null && utteranceId == currentUtteranceId) {
+                            val callback = onDoneCallback
+                            onDoneCallback = null
+                            currentUtteranceId = null
+                            callback?.invoke()
+                        }
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        if (utteranceId != null && utteranceId == currentUtteranceId) {
+                            val callback = onDoneCallback
+                            onDoneCallback = null
+                            currentUtteranceId = null
+                            callback?.invoke()
+                        }
+                    }
+                })
                 isInitialized = true
                 onInitStatus(true)
             } else {
@@ -34,12 +72,14 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
     }
 
     /** gender: "female" (default Indian Female Hindi) or "male" */
-    fun configure(gender: String, speechRate: Float) {
+    fun configure(gender: String, speechRate: Float, pitch: Float = this.pitch) {
         this.gender = gender
         this.speechRate = speechRate.coerceIn(0.5f, 2.0f)
+        this.pitch = pitch.coerceIn(0.6f, 1.6f)
         if (isInitialized) {
             applyPreferredVoice()
             tts?.setSpeechRate(this.speechRate)
+            tts?.setPitch(this.pitch)
         }
     }
 
@@ -69,13 +109,26 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
         }
     }
 
-    fun speak(text: String) {
+    fun speak(text: String, onDone: (() -> Unit)? = null) {
         if (isInitialized && text.isNotBlank()) {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pooja_tts_id")
+            val id = "pooja_tts_${System.nanoTime()}"
+            currentUtteranceId = id
+            onDoneCallback = onDone
+            val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            if (result != TextToSpeech.SUCCESS) {
+                val callback = onDoneCallback
+                onDoneCallback = null
+                currentUtteranceId = null
+                callback?.invoke()
+            }
+        } else {
+            onDone?.invoke()
         }
     }
 
     fun stop() {
+        currentUtteranceId = null
+        onDoneCallback = null
         tts?.stop()
     }
 
@@ -85,10 +138,13 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
     }
 
     fun setPitch(pitch: Float) {
-        tts?.setPitch(pitch)
+        this.pitch = pitch.coerceIn(0.6f, 1.6f)
+        tts?.setPitch(this.pitch)
     }
 
     fun shutdown() {
+        currentUtteranceId = null
+        onDoneCallback = null
         tts?.stop()
         tts?.shutdown()
     }

@@ -26,28 +26,20 @@ class AdditionalViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         val db = PoojaDatabase.getDatabase(application)
-        // Note: For database with extra entities in Phase 6, we use the respective Daos if exposed,
-        // or create standard repositories.
-        // To keep Room compilation safe without altering existing @Database schema version immediately,
-        // we provide local mutable state fallback or live database integration.
         repository = AdditionalRepository(
-            noteDao = object : NoteDao {
-                override fun getAllNotes() = kotlinx.coroutines.flow.flowOf(emptyList<NoteEntity>())
-                override suspend fun insertNote(note: NoteEntity) {}
-                override suspend fun deleteNote(note: NoteEntity) {}
-            },
-            reminderDao = object : ReminderDao {
-                override fun getAllReminders() = kotlinx.coroutines.flow.flowOf(emptyList<ReminderEntity>())
-                override suspend fun insertReminder(reminder: ReminderEntity) {}
-                override suspend fun deleteReminder(reminder: ReminderEntity) {}
-            },
-            moodDao = object : MoodDao {
-                override fun getAllMoods() = kotlinx.coroutines.flow.flowOf(emptyList<MoodEntity>())
-                override suspend fun insertMood(mood: MoodEntity) {}
-                override suspend fun deleteMood(mood: MoodEntity) {}
-            }
+            noteDao = db.noteDao(),
+            reminderDao = db.reminderDao(),
+            moodDao = db.moodDao()
         )
-
+        viewModelScope.launch {
+            repository.allNotes.collectLatest { notes = it }
+        }
+        viewModelScope.launch {
+            repository.allReminders.collectLatest { reminders = it }
+        }
+        viewModelScope.launch {
+            repository.allMoods.collectLatest { moods = it }
+        }
         fetchWeatherInfo(28.6139, 77.2090) // Default New Delhi coordinates
     }
 

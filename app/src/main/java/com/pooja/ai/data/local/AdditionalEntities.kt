@@ -17,11 +17,17 @@ interface NoteDao {
     @Query("SELECT * FROM notes ORDER BY timestamp DESC")
     fun getAllNotes(): Flow<List<NoteEntity>>
 
+    @Query("SELECT * FROM notes ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecentNotes(limit: Int): List<NoteEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNote(note: NoteEntity)
 
     @Delete
     suspend fun deleteNote(note: NoteEntity)
+
+    @Query("DELETE FROM notes")
+    suspend fun clearAllNotes()
 }
 
 // --- Reminders Entity & Dao ---
@@ -35,14 +41,20 @@ data class ReminderEntity(
 
 @Dao
 interface ReminderDao {
-    @Query("SELECT * FROM reminders ORDER BY timestamp ASC")
+    @Query("SELECT * FROM reminders ORDER BY timestamp DESC")
     fun getAllReminders(): Flow<List<ReminderEntity>>
+
+    @Query("SELECT * FROM reminders ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecentReminders(limit: Int): List<ReminderEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReminder(reminder: ReminderEntity)
 
     @Delete
     suspend fun deleteReminder(reminder: ReminderEntity)
+
+    @Query("DELETE FROM reminders")
+    suspend fun clearAllReminders()
 }
 
 // --- Mood Entity & Dao ---

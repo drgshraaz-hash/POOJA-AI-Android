@@ -26,7 +26,9 @@ class MemoryViewModel(application: Application) : AndroidViewModel(application) 
         repository = MemoryRepository(dao)
         viewModelScope.launch {
             repository.allMemories.collectLatest { list ->
-                memories = list
+                if (searchQuery.isBlank()) {
+                    memories = list
+                }
             }
         }
     }
@@ -35,6 +37,15 @@ class MemoryViewModel(application: Application) : AndroidViewModel(application) 
         if (title.isBlank() || content.isBlank()) return
         viewModelScope.launch {
             repository.saveMemory(category, title, content)
+        }
+    }
+
+    fun updateMemory(memory: MemoryEntity) {
+        viewModelScope.launch {
+            repository.updateMemory(memory)
+            if (searchQuery.isNotBlank()) {
+                memories = repository.searchMemories(searchQuery)
+            }
         }
     }
 
@@ -53,9 +64,8 @@ class MemoryViewModel(application: Application) : AndroidViewModel(application) 
     fun updateSearchQuery(query: String) {
         searchQuery = query
         if (query.isBlank()) {
-            // Revert to full list via flow collection or query
             viewModelScope.launch {
-                repository.allMemories.collectLatest { memories = it }
+                memories = repository.getAllOnce()
             }
         } else {
             viewModelScope.launch {

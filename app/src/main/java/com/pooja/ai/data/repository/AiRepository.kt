@@ -13,7 +13,16 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+
+/** A single conversation turn used for short-term conversation memory. */
+data class AiTurn(
+    val role: String, // "user" or "assistant"
+    val text: String
+)
 
 /**
  * Provider-agnostic AI client supporting Google Gemini, DeepSeek and any
@@ -36,16 +45,36 @@ class AiRepository {
     suspend fun sendMessage(
         config: ApiConfig,
         personality: Personality,
-        prompt: String
+        prompt: String,
+        history: List<AiTurn> = emptyList(),
+        memoryContext: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         val validationError = validateConfig(config)
         if (validationError != null) {
             return@withContext Result.failure(Exception(validationError))
         }
         when (config.provider) {
-            AiProvider.GEMINI -> callGemini(config, personality, prompt)
-            AiProvider.DEEPSEEK, AiProvider.CUSTOM -> callOpenAiCompatible(config, personality, prompt)
+            AiProvider.GEMINI -> callGemini(config, personality, prompt, history, memoryContext)
+            AiProvider.DEEPSEEK, AiProvider.CUSTOM ->
+                callOpenAiCompatible(config, personality, prompt, history, memoryContext)
         }
+    }
+
+    private fun buildSystemPrompt(personality: Personality, memoryContext: String): String {
+        val now = SimpleDateFormat("EEEE, d MMMM yyyy, h:mm a", Locale("hi", "IN")).format(Date())
+        val builder = StringBuilder()
+        builder.append(personality.systemPrompt)
+        builder.append("\n\n[जरूरी निर्देश]\n")
+        builder.append("- आप एक AI साथी हैं; कभी यह दावा मत करें कि आप असली इंसान हैं।\n")
+        builder.append("- पिछली बातचीत और सेव की गई यादों का उपयोग करें, एक ही बात बार-बार मत पूछें।\n")
+        builder.append("- जवाब स्वाभाविक और बोलने में आसान हिंदी/हिंग्लिश में दें।\n")
+        builder.append("- वर्तमान दिनांक व समय: $now\n")
+        if (memoryContext.isNotBlank()) {
+            builder.append("\n[उपयोगकर्ता की सेव की गई यादें और पसंद]\n")
+            builder.append(memoryContext.take(4000))
+            builder.append("\n")
+        }
+        return builder.toString()
     }
 
     suspend fun testConnection(config: ApiConfig): Result<String> = withContext(Dispatchers.IO) {
@@ -135,18 +164,30 @@ class AiRepository {
     private fun callGemini(
         config: ApiConfig,
         personality: Personality,
-        prompt: String
+        prompt: String,
+        history: List<AiTurn>,
+        memoryContext: String
     ): Result<String> {
         return try {
             val url = "$GEMINI_BASE/v1beta/models/${config.model}:generateContent" +
                 "?key=${URLEncoder.encode(config.apiKey, "UTF-8")}"
+            val systemPrompt = buildSystemPrompt(personality, memoryContext)
             val payload = JsonObject().apply {
                 add("systemInstruction", JsonObject().apply {
                     add("parts", JsonArray().apply {
-                        add(JsonObject().apply { addProperty("text", personality.systemPrompt) })
+                        add(JsonObject().apply { addProperty("text", systemPrompt) })
                     })
                 })
                 add("contents", JsonArray().apply {
+                    history.forEach { turn ->
+                        if (turn.text.isBlank()) return@forEach
+                        add(JsonObject().apply {
+                            addProperty("role", if (turn.role == "user") "user" else "model")
+                            add("parts", JsonArray().apply {
+                                add(JsonObject().apply { addProperty("text", turn.text) })
+                            })
+                        })
+                    }
                     add(JsonObject().apply {
                         addProperty("role", "user")
                         add("parts", JsonArray().apply {
@@ -154,7 +195,7 @@ class AiRepository {
                         })
                     })
                 })
-                add("generationConfig", JsonObject().apply { addProperty("temperature", 0.8) })
+                add("generationConfig", JsonObject().apply { addProperty("temperature", 0.85) })
             }
             val request = Request.Builder()
                 .url(url)
@@ -193,20 +234,30 @@ class AiRepository {
     private fun callOpenAiCompatible(
         config: ApiConfig,
         personality: Personality,
-        prompt: String
+        prompt: String,
+        history: List<AiTurn>,
+        memoryContext: String
     ): Result<String> {
         return try {
             val endpoint = when (config.provider) {
                 AiProvider.DEEPSEEK -> "$DEEPSEEK_BASE/chat/completions"
                 else -> "${normalizedCustomBase(config)}/chat/completions"
             }
+            val systemPrompt = buildSystemPrompt(personality, memoryContext)
             val payload = JsonObject().apply {
                 addProperty("model", config.model)
                 add("messages", JsonArray().apply {
                     add(JsonObject().apply {
                         addProperty("role", "system")
-                        addProperty("content", personality.systemPrompt)
+                        addProperty("content", systemPrompt)
                     })
+                    history.forEach { turn ->
+                        if (turn.text.isBlank()) return@forEach
+                        add(JsonObject().apply {
+                            addProperty("role", if (turn.role == "user") "user" else "assistant")
+                            addProperty("content", turn.text)
+                        })
+                    }
                     add(JsonObject().apply {
                         addProperty("role", "user")
                         addProperty("content", prompt)

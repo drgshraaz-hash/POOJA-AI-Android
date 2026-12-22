@@ -22,17 +22,21 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.dp
+import com.pooja.ai.ui.theme.DangerRed
 import com.pooja.ai.ui.theme.NeonBlue
 import com.pooja.ai.ui.theme.NeonCyan
+import com.pooja.ai.ui.theme.NeonGreen
 import com.pooja.ai.ui.theme.NeonPurple
 import kotlin.math.PI
 import kotlin.math.sin
 
 enum class AiUiState {
     IDLE,
+    WAKE_WORD,
     LISTENING,
     PROCESSING,
-    SPEAKING
+    SPEAKING,
+    ERROR
 }
 
 @Composable
@@ -70,9 +74,11 @@ fun AiCoreOrb(
     )
 
     val glowColor = when (state) {
+        AiUiState.WAKE_WORD -> NeonGreen
         AiUiState.LISTENING -> NeonCyan
         AiUiState.PROCESSING -> NeonPurple
         AiUiState.SPEAKING -> NeonBlue
+        AiUiState.ERROR -> DangerRed
         AiUiState.IDLE -> Color(0xFF3FA9FF)
     }
 
@@ -106,8 +112,29 @@ fun AiCoreOrb(
             }
         }
 
+        // Wake-word waiting: slow calm breathing ring
+        if (state == AiUiState.WAKE_WORD) {
+            val frac = pulse
+            drawCircle(
+                color = NeonGreen.copy(alpha = (1f - frac) * 0.50f),
+                radius = coreRadius * (1.25f + frac * 0.55f),
+                center = center,
+                style = Stroke(width = 2.dp.toPx())
+            )
+            drawCircle(
+                color = NeonCyan.copy(alpha = (1f - frac) * 0.28f),
+                radius = coreRadius * (1.55f + frac * 0.80f),
+                center = center,
+                style = Stroke(width = 1.5.dp.toPx())
+            )
+        }
+
         // Idle / speaking subtle pulse ring
-        val pulseAlpha = if (state == AiUiState.SPEAKING) 0.55f else 0.28f
+        val pulseAlpha = when (state) {
+            AiUiState.SPEAKING -> 0.55f
+            AiUiState.ERROR -> 0.65f
+            else -> 0.28f
+        }
         drawCircle(
             color = glowColor.copy(alpha = (1f - pulse) * pulseAlpha),
             radius = coreRadius * (1.2f + pulse * 0.65f),
@@ -171,7 +198,7 @@ fun AiCoreOrb(
             }
         }
 
-        // Processing scanner arc
+        // Processing / understanding scanner arc
         if (state == AiUiState.PROCESSING) {
             val scanRadius = coreRadius * 1.38f
             rotate(degrees = rotation * 3f, pivot = center) {
@@ -261,7 +288,14 @@ fun AudioWaveform(
             AiUiState.SPEAKING -> 0.95f
             AiUiState.LISTENING -> 0.6f
             AiUiState.PROCESSING -> 0.38f
+            AiUiState.WAKE_WORD -> 0.22f
+            AiUiState.ERROR -> 0.12f
             AiUiState.IDLE -> 0.17f
+        }
+        val barColors = when (state) {
+            AiUiState.WAKE_WORD -> listOf(NeonGreen, NeonCyan.copy(alpha = 0.9f))
+            AiUiState.ERROR -> listOf(DangerRed, DangerRed.copy(alpha = 0.7f))
+            else -> listOf(NeonCyan, NeonBlue.copy(alpha = 0.9f))
         }
 
         for (i in 0 until barCount) {
@@ -275,7 +309,7 @@ fun AudioWaveform(
             val x = startX + i * (barWidth + gap)
             drawRoundRect(
                 brush = Brush.verticalGradient(
-                    colors = listOf(NeonCyan, NeonBlue.copy(alpha = 0.9f)),
+                    colors = barColors,
                     startY = centerY - barHeight / 2f,
                     endY = centerY + barHeight / 2f
                 ),
