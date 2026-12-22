@@ -6,7 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.pooja.ai.data.local.MemoryDatabase
+import com.pooja.ai.data.local.PoojaDatabase
 import com.pooja.ai.data.local.MemoryEntity
 import com.pooja.ai.data.repository.MemoryRepository
 import kotlinx.coroutines.flow.collectLatest
