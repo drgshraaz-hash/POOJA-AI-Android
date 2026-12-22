@@ -198,7 +198,7 @@ fun SettingsScreen(
                     if (settingsViewModel.provider == AiProvider.CUSTOM) {
                         OutlinedTextField(
                             value = settingsViewModel.customBaseUrl,
-                            onValueChange = { settingsViewModel.setCustomBaseUrl(it) },
+                            onValueChange = { settingsViewModel.updateCustomBaseUrl(it) },
                             label = { Text("API Base URL") },
                             placeholder = { Text("https://api.openai.com/v1") },
                             singleLine = true,
@@ -237,7 +237,7 @@ fun SettingsScreen(
                     if (settingsViewModel.provider == AiProvider.CUSTOM) {
                         OutlinedTextField(
                             value = settingsViewModel.model,
-                            onValueChange = { settingsViewModel.setModel(it) },
+                            onValueChange = { settingsViewModel.updateModel(it) },
                             label = { Text("API Model") },
                             placeholder = { Text("gpt-4o-mini") },
                             singleLine = true,
@@ -270,7 +270,7 @@ fun SettingsScreen(
                                     DropdownMenuItem(
                                         text = { Text(option) },
                                         onClick = {
-                                            settingsViewModel.setModel(option)
+                                            settingsViewModel.updateModel(option)
                                             modelExpanded = false
                                         }
                                     )
@@ -373,7 +373,7 @@ fun SettingsScreen(
                         }
                         Switch(
                             checked = settingsViewModel.voiceOutputEnabled,
-                            onCheckedChange = { settingsViewModel.setVoiceOutputEnabled(it) },
+                            onCheckedChange = { settingsViewModel.updateVoiceOutputEnabled(it) },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = NeonBlue,
@@ -399,13 +399,13 @@ fun SettingsScreen(
                         SelectablePill(
                             text = "Indian Female (Hindi)",
                             selected = settingsViewModel.voiceGender == SettingsRepository.VOICE_FEMALE,
-                            onClick = { settingsViewModel.setVoiceGender(SettingsRepository.VOICE_FEMALE) },
+                            onClick = { settingsViewModel.updateVoiceGender(SettingsRepository.VOICE_FEMALE) },
                             modifier = Modifier.weight(1.3f)
                         )
                         SelectablePill(
                             text = "Male",
                             selected = settingsViewModel.voiceGender == SettingsRepository.VOICE_MALE,
-                            onClick = { settingsViewModel.setVoiceGender(SettingsRepository.VOICE_MALE) },
+                            onClick = { settingsViewModel.updateVoiceGender(SettingsRepository.VOICE_MALE) },
                             modifier = Modifier.weight(0.7f)
                         )
                     }
@@ -420,7 +420,7 @@ fun SettingsScreen(
                     )
                     Slider(
                         value = settingsViewModel.speechRate,
-                        onValueChange = { settingsViewModel.setSpeechRate(it) },
+                        onValueChange = { settingsViewModel.updateSpeechRate(it) },
                         valueRange = 0.5f..2.0f,
                         colors = SliderDefaults.colors(
                             thumbColor = NeonCyan,
@@ -482,19 +482,19 @@ fun SettingsScreen(
                         SelectablePill(
                             text = "Midnight",
                             selected = settingsViewModel.themeMode == SettingsRepository.THEME_DARK,
-                            onClick = { settingsViewModel.setThemeMode(SettingsRepository.THEME_DARK) },
+                            onClick = { settingsViewModel.updateThemeMode(SettingsRepository.THEME_DARK) },
                             modifier = Modifier.weight(1f)
                         )
                         SelectablePill(
                             text = "Light",
                             selected = settingsViewModel.themeMode == SettingsRepository.THEME_LIGHT,
-                            onClick = { settingsViewModel.setThemeMode(SettingsRepository.THEME_LIGHT) },
+                            onClick = { settingsViewModel.updateThemeMode(SettingsRepository.THEME_LIGHT) },
                             modifier = Modifier.weight(1f)
                         )
                         SelectablePill(
                             text = "System",
                             selected = settingsViewModel.themeMode == SettingsRepository.THEME_SYSTEM,
-                            onClick = { settingsViewModel.setThemeMode(SettingsRepository.THEME_SYSTEM) },
+                            onClick = { settingsViewModel.updateThemeMode(SettingsRepository.THEME_SYSTEM) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -526,7 +526,7 @@ fun SettingsScreen(
                                 DropdownMenuItem(
                                     text = { Text(item.title) },
                                     onClick = {
-                                        settingsViewModel.setPersonality(item)
+                                        settingsViewModel.updatePersonality(item)
                                         personalityExpanded = false
                                     }
                                 )
@@ -539,7 +539,7 @@ fun SettingsScreen(
                     if (settingsViewModel.provider == AiProvider.CUSTOM) {
                         OutlinedTextField(
                             value = settingsViewModel.model,
-                            onValueChange = { settingsViewModel.setModel(it) },
+                            onValueChange = { settingsViewModel.updateModel(it) },
                             label = { Text("Default AI Model") },
                             placeholder = { Text("gpt-4o-mini") },
                             singleLine = true,
@@ -572,7 +572,7 @@ fun SettingsScreen(
                                     DropdownMenuItem(
                                         text = { Text(option) },
                                         onClick = {
-                                            settingsViewModel.setModel(option)
+                                            settingsViewModel.updateModel(option)
                                             defaultModelExpanded = false
                                         }
                                     )

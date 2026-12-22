@@ -95,7 +95,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         resetStatus("API Key हटा दी गई।")
     }
 
-    fun setCustomBaseUrl(value: String) {
+    fun updateCustomBaseUrl(value: String) {
         customBaseUrl = value
         repository.setCustomBaseUrl(value)
         if (connectionStatus == ConnectionStatus.CONNECTED) {
@@ -103,7 +103,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun setModel(value: String) {
+    fun updateModel(value: String) {
         model = value
         repository.setModel(provider, value)
         if (connectionStatus == ConnectionStatus.CONNECTED) {
@@ -152,27 +152,27 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun setPersonality(value: Personality) {
+    fun updatePersonality(value: Personality) {
         personality = value
         repository.setPersonality(value)
     }
 
-    fun setThemeMode(mode: String) {
+    fun updateThemeMode(mode: String) {
         themeMode = mode
         repository.setThemeMode(mode)
     }
 
-    fun setVoiceGender(gender: String) {
+    fun updateVoiceGender(gender: String) {
         voiceGender = gender
         repository.setVoiceGender(gender)
     }
 
-    fun setSpeechRate(rate: Float) {
+    fun updateSpeechRate(rate: Float) {
         speechRate = rate.coerceIn(0.5f, 2.0f)
         repository.setSpeechRate(speechRate)
     }
 
-    fun setVoiceOutputEnabled(enabled: Boolean) {
+    fun updateVoiceOutputEnabled(enabled: Boolean) {
         voiceOutputEnabled = enabled
         repository.setVoiceOutputEnabled(enabled)
     }
