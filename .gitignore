@@ -7,4 +7,4 @@
 .idea/
 
 # Avatar web tooling
-avatar-src/node_modules/
+avatar-src/node_modules

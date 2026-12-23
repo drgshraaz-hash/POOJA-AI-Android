@@ -94,6 +94,29 @@ enum class Personality(val title: String, val systemPrompt: String, val shortDes
     }
 }
 
+enum class AvatarQuality(val prefValue: String, val label: String, val detail: String) {
+    LOW(
+        prefValue = "low",
+        label = "Low",
+        detail = "कम GPU/RAM वाले डिवाइस के लिए (30fps, हल्की रेंडरिंग)"
+    ),
+    MEDIUM(
+        prefValue = "medium",
+        label = "Medium",
+        detail = "संतुलित डिफ़ॉल्ट — अच्छी गुणवत्ता और स्मूद परफ़ॉर्मेंस"
+    ),
+    HIGH(
+        prefValue = "high",
+        label = "High",
+        detail = "अच्छे GPU के लिए — तेज़ डिटेल और रिफ़्लेक्शन"
+    );
+
+    companion object {
+        fun fromPref(value: String?): AvatarQuality =
+            values().firstOrNull { it.prefValue.equals(value, ignoreCase = true) } ?: MEDIUM
+    }
+}
+
 data class ApiConfig(
     val provider: AiProvider,
     val apiKey: String,
@@ -254,6 +277,43 @@ class SettingsRepository(context: Context) {
         prefs.edit().remove(KEY_ACTIVE_CONVERSATION).apply()
     }
 
+    // ---------------- 3D Avatar settings (Phase 2) ----------------
+
+    fun isAvatar3DEnabled(): Boolean = prefs.getBoolean(KEY_AVATAR_3D_ENABLED, true)
+
+    fun setAvatar3DEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AVATAR_3D_ENABLED, enabled).apply()
+    }
+
+    fun getAvatarQuality(): AvatarQuality =
+        AvatarQuality.fromPref(prefs.getString(KEY_AVATAR_QUALITY, null))
+
+    fun setAvatarQuality(quality: AvatarQuality) {
+        prefs.edit().putString(KEY_AVATAR_QUALITY, quality.prefValue).apply()
+    }
+
+    /** Natural animation intensity multiplier, clamped to 0.4x..1.6x (default 1.0x). */
+    fun getAvatarAnimationIntensity(): Float =
+        prefs.getFloat(KEY_AVATAR_ANIMATION_INTENSITY, 1.0f)
+            .coerceIn(MIN_AVATAR_INTENSITY, MAX_AVATAR_INTENSITY)
+
+    fun setAvatarAnimationIntensity(intensity: Float) {
+        val clamped = intensity.coerceIn(MIN_AVATAR_INTENSITY, MAX_AVATAR_INTENSITY)
+        prefs.edit().putFloat(KEY_AVATAR_ANIMATION_INTENSITY, clamped).apply()
+    }
+
+    fun isAvatarVoiceSyncEnabled(): Boolean = prefs.getBoolean(KEY_AVATAR_VOICE_SYNC, true)
+
+    fun setAvatarVoiceSyncEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AVATAR_VOICE_SYNC, enabled).apply()
+    }
+
+    fun isAvatarBackgroundFxEnabled(): Boolean = prefs.getBoolean(KEY_AVATAR_BG_FX, true)
+
+    fun setAvatarBackgroundFxEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AVATAR_BG_FX, enabled).apply()
+    }
+
     private fun secretName(provider: AiProvider): String =
         "api_key_${provider.name.lowercase()}"
 
@@ -263,6 +323,8 @@ class SettingsRepository(context: Context) {
         const val VOICE_FEMALE = "female"
         const val VOICE_MALE = "male"
         const val DEFAULT_CUSTOM_BASE_URL = "https://api.openai.com/v1"
+        const val MIN_AVATAR_INTENSITY = 0.4f
+        const val MAX_AVATAR_INTENSITY = 1.6f
 
         private val LEGACY_MODEL_IDS = setOf(
             "gemini-2.5-flash",
@@ -288,5 +350,10 @@ class SettingsRepository(context: Context) {
         private const val KEY_OFFLINE_SPEECH = "offline_speech_preferred"
         private const val KEY_WEB_SEARCH = "web_search_enabled"
         private const val KEY_ACTIVE_CONVERSATION = "active_conversation_id"
+        private const val KEY_AVATAR_3D_ENABLED = "avatar_3d_enabled"
+        private const val KEY_AVATAR_QUALITY = "avatar_quality"
+        private const val KEY_AVATAR_ANIMATION_INTENSITY = "avatar_animation_intensity"
+        private const val KEY_AVATAR_VOICE_SYNC = "avatar_voice_sync"
+        private const val KEY_AVATAR_BG_FX = "avatar_background_fx"
     }
 }

@@ -29,6 +29,31 @@ object PoojaAssistantState {
     var wakeWordEnabled by mutableStateOf(true)
     var continuousConversation by mutableStateOf(true)
 
+    // ---- Real TTS playback state (drives avatar lip-sync; Phase 2) ----
+    /**
+     * True only between real TTS [UtteranceProgressListener] onStart and
+     * onDone/onError/onStop. The avatar mouth must never animate while this is false,
+     * even if [mode] is SPEAKING.
+     */
+    var ttsActive by mutableStateOf(false)
+        private set
+    /** Increments on each real TTS onStart so the avatar can detect a new utterance. */
+    var ttsSession by mutableStateOf(0)
+        private set
+    /** Increments on every playback event (start / range / finish). */
+    var ttsSeq by mutableStateOf(0)
+        private set
+    /** Exact plain text that was passed to Android TextToSpeech.speak(). */
+    var ttsText by mutableStateOf("")
+        private set
+    var ttsRate by mutableStateOf(1.0f)
+        private set
+    /** Character offsets from UtteranceProgressListener.onRangeStart (0 when unknown). */
+    var ttsRangeStart by mutableStateOf(0)
+        private set
+    var ttsRangeEnd by mutableStateOf(0)
+        private set
+
     fun modeLabel(): String = when (mode) {
         AssistantMode.OFF -> "बंद"
         AssistantMode.WAKE_WORD -> "Wake Word का इंतज़ार"
@@ -39,11 +64,40 @@ object PoojaAssistantState {
         AssistantMode.ERROR -> "त्रुटि"
     }
 
+    fun onTtsStart(text: String, rate: Float) {
+        ttsSession += 1
+        ttsSeq += 1
+        ttsText = text
+        ttsRate = rate.coerceIn(0.5f, 2.0f)
+        ttsRangeStart = 0
+        ttsRangeEnd = 0
+        ttsActive = true
+    }
+
+    fun onTtsRange(start: Int, end: Int) {
+        if (!ttsActive) return
+        ttsRangeStart = start.coerceAtLeast(0)
+        ttsRangeEnd = end.coerceAtLeast(ttsRangeStart)
+        ttsSeq += 1
+    }
+
+    /** Called on TTS onDone / onError / onStop or explicit voice.stop(). */
+    fun onTtsFinished() {
+        val wasActive = ttsActive
+        ttsActive = false
+        ttsRangeStart = 0
+        ttsRangeEnd = 0
+        if (wasActive) ttsSeq += 1
+    }
+
     fun resetToOff() {
         serviceActive = false
         mode = AssistantMode.OFF
         statusText = "Assistant बंद है। \"बोलिए\" दबाकर शुरू करें।"
         pendingPrompt = null
         isPaused = false
+        ttsActive = false
+        ttsRangeStart = 0
+        ttsRangeEnd = 0
     }
 }

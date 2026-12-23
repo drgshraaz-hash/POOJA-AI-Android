@@ -179,7 +179,15 @@ fun MainScreen(settingsViewModel: SettingsViewModel = viewModel()) {
                 when (selectedTab) {
                     0 -> VoiceAssistantScreen(compact = true, settingsViewModel = settingsViewModel)
                     1 -> ScanScreen()
-                    2 -> VoiceAssistantScreen(compact = false, settingsViewModel = settingsViewModel)
+                    2 -> if (settingsViewModel.avatar3DEnabled) {
+                        AvatarVoiceScreen(
+                            settingsViewModel = settingsViewModel,
+                            onOpenSettings = { showSettings = true }
+                        )
+                    } else {
+                        // User turned 3D Avatar off: keep the original Voice UI.
+                        VoiceAssistantScreen(compact = false, settingsViewModel = settingsViewModel)
+                    }
                     3 -> YaadeinScreen()
                     4 -> ChatScreen(chatViewModel)
                 }

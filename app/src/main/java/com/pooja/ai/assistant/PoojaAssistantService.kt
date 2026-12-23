@@ -26,6 +26,7 @@ import com.pooja.ai.data.repository.ConversationRepository
 import com.pooja.ai.data.repository.SmartAiRouter
 import com.pooja.ai.data.settings.SettingsRepository
 import com.pooja.ai.data.voice.PoojaVoiceManager
+import com.pooja.ai.data.voice.VoicePlaybackListener
 import com.pooja.ai.ui.components.MarkdownParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +98,30 @@ class PoojaAssistantService : Service(), RecognitionListener {
         voice = PoojaVoiceManager(this) { success ->
             if (success) {
                 mainHandler.post { configureVoice() }
+            }
+        }
+        // Forward real TTS playback events to the observable assistant state so the
+        // avatar lip-sync only ever animates while speech audio is actually playing.
+        // PoojaVoiceManager delivers these callbacks on the main thread.
+        voice.playbackListener = object : VoicePlaybackListener {
+            override fun onSpeechStart(utteranceId: String, text: String) {
+                PoojaAssistantState.onTtsStart(text, voice.currentSpeechRate)
+            }
+
+            override fun onSpeechRange(utteranceId: String, start: Int, end: Int) {
+                PoojaAssistantState.onTtsRange(start, end)
+            }
+
+            override fun onSpeechDone(utteranceId: String) {
+                PoojaAssistantState.onTtsFinished()
+            }
+
+            override fun onSpeechError(utteranceId: String) {
+                PoojaAssistantState.onTtsFinished()
+            }
+
+            override fun onSpeechStop(utteranceId: String?) {
+                PoojaAssistantState.onTtsFinished()
             }
         }
         createNotificationChannel()

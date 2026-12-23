@@ -1,10 +1,24 @@
 package com.pooja.ai.data.voice
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import java.util.Locale
+
+/**
+ * Receives real Android TextToSpeech playback events. All callbacks are delivered
+ * on the main thread and only for the currently active utterance of this manager.
+ */
+interface VoicePlaybackListener {
+    fun onSpeechStart(utteranceId: String, text: String)
+    fun onSpeechRange(utteranceId: String, start: Int, end: Int)
+    fun onSpeechDone(utteranceId: String)
+    fun onSpeechError(utteranceId: String)
+    fun onSpeechStop(utteranceId: String?)
+}
 
 class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) -> Unit) {
 
@@ -13,7 +27,19 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
     private var speechRate: Float = 1.0f
     private var pitch: Float = 1.0f
     private var currentUtteranceId: String? = null
+    private var spokenText: String = ""
     private var onDoneCallback: (() -> Unit)? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * Optional observer for real TTS playback events (used by the assistant service
+     * to drive the 3D avatar lip-sync). Set/cleared on the main thread.
+     */
+    var playbackListener: VoicePlaybackListener? = null
+
+    /** Speech rate currently applied to TextToSpeech (0.5x..2.0x). */
+    val currentSpeechRate: Float
+        get() = speechRate
 
     var isInitialized = false
         private set
@@ -31,35 +57,52 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
                 tts?.setPitch(pitch)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
-                        // speaking started
+                        mainHandler.post {
+                            if (utteranceId != null && utteranceId == currentUtteranceId) {
+                                playbackListener?.onSpeechStart(utteranceId, spokenText)
+                            }
+                        }
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        if (utteranceId != null && utteranceId == currentUtteranceId) {
-                            val callback = onDoneCallback
-                            onDoneCallback = null
-                            currentUtteranceId = null
-                            callback?.invoke()
+                        mainHandler.post {
+                            if (utteranceId != null && utteranceId == currentUtteranceId) {
+                                val callback = onDoneCallback
+                                onDoneCallback = null
+                                currentUtteranceId = null
+                                playbackListener?.onSpeechDone(utteranceId)
+                                callback?.invoke()
+                            }
+                        }
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        mainHandler.post {
+                            if (utteranceId != null && utteranceId == currentUtteranceId) {
+                                val callback = onDoneCallback
+                                onDoneCallback = null
+                                currentUtteranceId = null
+                                playbackListener?.onSpeechStop(utteranceId)
+                                callback?.invoke()
+                            }
+                        }
+                    }
+
+                    override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                        mainHandler.post {
+                            if (utteranceId != null && utteranceId == currentUtteranceId) {
+                                playbackListener?.onSpeechRange(utteranceId, start, end)
+                            }
                         }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        if (utteranceId != null && utteranceId == currentUtteranceId) {
-                            val callback = onDoneCallback
-                            onDoneCallback = null
-                            currentUtteranceId = null
-                            callback?.invoke()
-                        }
+                        handleSpeechError(utteranceId)
                     }
 
                     override fun onError(utteranceId: String?, errorCode: Int) {
-                        if (utteranceId != null && utteranceId == currentUtteranceId) {
-                            val callback = onDoneCallback
-                            onDoneCallback = null
-                            currentUtteranceId = null
-                            callback?.invoke()
-                        }
+                        handleSpeechError(utteranceId)
                     }
                 })
                 isInitialized = true
@@ -67,6 +110,18 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
             } else {
                 isInitialized = false
                 onInitStatus(false)
+            }
+        }
+    }
+
+    private fun handleSpeechError(utteranceId: String?) {
+        mainHandler.post {
+            if (utteranceId != null && utteranceId == currentUtteranceId) {
+                val callback = onDoneCallback
+                onDoneCallback = null
+                currentUtteranceId = null
+                playbackListener?.onSpeechError(utteranceId)
+                callback?.invoke()
             }
         }
     }
@@ -111,14 +166,23 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
 
     fun speak(text: String, onDone: (() -> Unit)? = null) {
         if (isInitialized && text.isNotBlank()) {
+            // Any previous utterance is flushed by QUEUE_FLUSH: inform observers first
+            // so the UI never keeps animating to stale speech.
+            val previous = currentUtteranceId
+            if (previous != null) {
+                onDoneCallback = null
+                playbackListener?.onSpeechStop(previous)
+            }
             val id = "pooja_tts_${System.nanoTime()}"
             currentUtteranceId = id
+            spokenText = text
             onDoneCallback = onDone
             val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
             if (result != TextToSpeech.SUCCESS) {
                 val callback = onDoneCallback
                 onDoneCallback = null
                 currentUtteranceId = null
+                playbackListener?.onSpeechError(id)
                 callback?.invoke()
             }
         } else {
@@ -127,9 +191,15 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
     }
 
     fun stop() {
+        val previous = currentUtteranceId
         currentUtteranceId = null
         onDoneCallback = null
-        tts?.stop()
+        try {
+            tts?.stop()
+        } catch (e: Exception) {
+            // TTS engine may already be gone.
+        }
+        if (previous != null) playbackListener?.onSpeechStop(previous)
     }
 
     fun setSpeechRate(rate: Float) {
@@ -143,9 +213,16 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
     }
 
     fun shutdown() {
+        val previous = currentUtteranceId
         currentUtteranceId = null
         onDoneCallback = null
-        tts?.stop()
-        tts?.shutdown()
+        if (previous != null) playbackListener?.onSpeechStop(previous)
+        playbackListener = null
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (e: Exception) {
+            // Ignore shutdown errors from a dead engine.
+        }
     }
 }

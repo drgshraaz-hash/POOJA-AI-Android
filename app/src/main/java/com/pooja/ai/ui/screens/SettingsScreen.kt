@@ -39,6 +39,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pooja.ai.assistant.AssistantLauncher
 import com.pooja.ai.data.settings.AiProvider
+import com.pooja.ai.data.settings.AvatarQuality
 import com.pooja.ai.data.settings.Personality
 import com.pooja.ai.data.settings.SettingsRepository
 import com.pooja.ai.data.voice.PoojaVoiceManager
@@ -340,6 +341,96 @@ fun SettingsScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                }
+
+                // ---------------- 3D AVATAR SETTINGS ----------------
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    SettingsSectionTitle(
+                        icon = Icons.Default.ViewInAr,
+                        title = "3D Avatar",
+                        subtitle = "Voice स्क्रीन पर लाइव 3D अवतार और Lip-Sync"
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    ToggleRow(
+                        title = "3D Avatar",
+                        subtitle = "Voice टैब पर प्रीमियम 3D अवतार दिखाएँ (बंद करने पर सरल 2D दृश्य)",
+                        checked = settingsViewModel.avatar3DEnabled,
+                        onCheckedChange = { settingsViewModel.updateAvatar3DEnabled(it) }
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Avatar Quality",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AvatarQuality.values().forEach { quality ->
+                            SelectablePill(
+                                text = quality.label,
+                                selected = settingsViewModel.avatarQuality == quality,
+                                onClick = { settingsViewModel.updateAvatarQuality(quality) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = settingsViewModel.avatarQuality.detail,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Animation Intensity: ${String.format(java.util.Locale.US, "%.1f", settingsViewModel.avatarAnimationIntensity)}x",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Slider(
+                        value = settingsViewModel.avatarAnimationIntensity,
+                        onValueChange = { settingsViewModel.updateAvatarAnimationIntensity(it) },
+                        valueRange = SettingsRepository.MIN_AVATAR_INTENSITY..SettingsRepository.MAX_AVATAR_INTENSITY,
+                        steps = 11,
+                        colors = SliderDefaults.colors(
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                        )
+                    )
+                    Text(
+                        text = "कम = शांत और स्थिर, ज़्यादा = जीवंत हेड/बॉडी मूवमेंट (नेचुरल 1.0x)",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    ToggleRow(
+                        title = "Voice Lip-Sync",
+                        subtitle = "TTS चलने पर होंठ और जबड़ा आवाज़ के साथ चलें (real playback events + viseme)",
+                        checked = settingsViewModel.avatarVoiceSyncEnabled,
+                        onCheckedChange = { settingsViewModel.updateAvatarVoiceSyncEnabled(it) }
+                    )
+                    ToggleRow(
+                        title = "Background Effects",
+                        subtitle = "एनिमेटेड नीली-सफ़ेद रोशनी और हल्के कण",
+                        checked = settingsViewModel.avatarBackgroundFxEnabled,
+                        onCheckedChange = { settingsViewModel.updateAvatarBackgroundFxEnabled(it) }
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "3D अवतार ऐप में ऑफलाइन सेव है (कोई इंटरनेट नहीं)। Lip-sync असली TTS playback events पर चलता है; अगर 3D रेंडरिंग उपलब्ध न हो तो ऐप अपने-आप 2D दृश्य पर चला जाता है।",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp
+                    )
                 }
 
                 // ---------------- ASSISTANT / HANDS-FREE SETTINGS ----------------

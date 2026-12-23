@@ -1,0 +1,47 @@
+POOJA AI — 3D Avatar Asset Notices
+===================================
+
+This folder contains offline 3D avatar assets used by the POOJA AI Voice screen.
+No network access is required or used at runtime.
+
+1) pooja_avatar.glb (recolored/optimized female avatar, CC0 1.0)
+---------------------------------------------------------------
+Base model: "mpfb.glb" from met4citizen/TalkingHead (avatars/mpfb.glb), a
+MakeHuman / MPFB character. MakeHuman-generated characters and MPFB assets are
+released under Creative Commons Zero 1.0 Universal (CC0 1.0) public domain
+dedication: https://creativecommons.org/publicdomain/zero/1.0/
+
+POOJA modifications: outfit texture recolored to an ice-white / royal-blue
+futuristic top with deep-blue jeans; skin texture warmed to a natural Indian
+tone; hair darkened; textures downscaled (max 1024 px) and re-encoded; geometry
+quantized and compressed with EXT_meshopt_compression. Morph targets (ARKit
+blendshapes + Oculus visemes) are part of the CC0 base asset.
+
+2) avatar.js (bundled JavaScript, MIT)
+--------------------------------------
+Includes three.js r160 (https://threejs.org), GLTFLoader, RoomEnvironment and
+meshoptimizer's MeshoptDecoder. The bundle is generated offline from
+avatar-src/ (see avatar-src/README.md) and ships inside the APK.
+
+The MIT License (MIT)
+
+Copyright (c) 2010-2023 three.js authors
+Copyright (c) 2016-2023 Arseny Kapoulkine (meshoptimizer)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

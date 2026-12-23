@@ -262,10 +262,9 @@ function setupScene() {
 // Model loading & rig discovery
 // ---------------------------------------------------------------------------
 
-function tuneMaterial(mesh) {
-  const mat = mesh.material;
+function tuneMaterial(mat, meshName) {
   if (!mat || !mat.isMeshStandardMaterial) return;
-  const key = `${mesh.name || ''}|${mat.name || ''}`;
+  const key = `${meshName || ''}|${mat.name || ''}`;
   mat.envMapIntensity = 0.6;
   if (key.includes('ponytail')) {
     mat.roughness = 0.46;
@@ -303,8 +302,8 @@ function registerMesh(mesh) {
   // Skinned meshes are animated by bones/morphs far from their rest pose bounds.
   mesh.frustumCulled = false;
   if (mesh.material) {
-    if (Array.isArray(mesh.material)) mesh.material.forEach(() => tuneMaterial(mesh));
-    else tuneMaterial(mesh);
+    if (Array.isArray(mesh.material)) mesh.material.forEach((mat) => tuneMaterial(mat, mesh.name));
+    else tuneMaterial(mesh.material, mesh.name);
   }
   const dict = mesh.morphTargetDictionary;
   const influences = mesh.morphTargetInfluences;
@@ -682,10 +681,10 @@ function updateAnimation(dt, now) {
 // Render loop, adaptive quality, lifecycle
 // ---------------------------------------------------------------------------
 
-function perfTick(dt) {
+function perfTick(realDt) {
   const p = app.perf;
   p.frames += 1;
-  p.elapsed += dt;
+  p.elapsed += realDt;
   if (p.frames >= 8 && p.elapsed >= 2.5) {
     const fps = p.frames / p.elapsed;
     p.lastFps = fps;
@@ -727,15 +726,16 @@ function frame(ts) {
 
   const minInterval = 1000 / app.fpsCap;
   if (ts - app.lastFrameMs < minInterval - 1.5) return;
-  let dt = (ts - app.lastFrameMs) / 1000;
+  let rawDt = (ts - app.lastFrameMs) / 1000;
   app.lastFrameMs = ts;
-  if (!(dt > 0)) dt = 1 / 60;
-  dt = Math.min(dt, 0.06);
+  if (!(rawDt > 0)) rawDt = 1 / 60;
+  const realDt = Math.min(rawDt, 1.0);
+  const dt = Math.min(rawDt, 0.06);
 
   try {
     updateAnimation(dt, ts / 1000);
     app.renderer.render(app.scene, app.camera);
-    perfTick(dt);
+    perfTick(realDt);
   } catch (e) {
     fail(`render: ${errText(e)}`);
   }
@@ -782,12 +782,6 @@ function setConfig(cfg) {
   }
   if (typeof cfg.voiceSync === 'boolean') {
     config.sync = cfg.voiceSync;
-    if (!config.sync) {
-      // Close the mouth smoothly; speech session stays known so re-enabling mid-reply resumes.
-      if (speech.track && speech.active) {
-        speech.track.setRate(speech.rate, nowSec());
-      }
-    }
   }
 }
 
@@ -813,11 +807,33 @@ function debugInfo() {
   });
 }
 
+/** Called on Android low-memory / trim signals: drop resolution and cap at 30fps. */
+function reduceQuality(reason) {
+  if (!app.renderer || app.failed) return;
+  app.ratioScale = Math.max(0.65, app.ratioScale * 0.8);
+  app.fpsCap = 30;
+  try {
+    app.renderer.setPixelRatio(pixelRatio());
+    app.renderer.setSize(app.width, app.height, false);
+  } catch (e) {}
+  const report = JSON.stringify({
+    fps: Math.round(app.perf.lastFps),
+    ratio: +pixelRatio().toFixed(2),
+    scale: +app.ratioScale.toFixed(2),
+    fpsCap: app.fpsCap,
+    quality: config.quality,
+    reason: String(reason || 'memory').slice(0, 24),
+  });
+  app.perf.lastReported = report;
+  Native.call('onPerf', report);
+}
+
 window.PoojaAvatar = {
   setState,
   setSpeech,
   setConfig,
   setPaused,
+  reduceQuality,
   debugInfo,
   version: '1.0.0',
 };

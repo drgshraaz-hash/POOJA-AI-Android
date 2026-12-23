@@ -10,6 +10,7 @@ import com.pooja.ai.assistant.AssistantLauncher
 import com.pooja.ai.data.repository.AiRepository
 import com.pooja.ai.data.settings.AiProvider
 import com.pooja.ai.data.settings.ApiConfig
+import com.pooja.ai.data.settings.AvatarQuality
 import com.pooja.ai.data.settings.Personality
 import com.pooja.ai.data.settings.SettingsRepository
 import kotlinx.coroutines.launch
@@ -78,6 +79,22 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         private set
 
     var webSearchEnabled by mutableStateOf(repository.isWebSearchEnabled())
+        private set
+
+    // 3D avatar settings
+    var avatar3DEnabled by mutableStateOf(repository.isAvatar3DEnabled())
+        private set
+
+    var avatarQuality by mutableStateOf(repository.getAvatarQuality())
+        private set
+
+    var avatarAnimationIntensity by mutableStateOf(repository.getAvatarAnimationIntensity())
+        private set
+
+    var avatarVoiceSyncEnabled by mutableStateOf(repository.isAvatarVoiceSyncEnabled())
+        private set
+
+    var avatarBackgroundFxEnabled by mutableStateOf(repository.isAvatarBackgroundFxEnabled())
         private set
 
     var networkOnline by mutableStateOf(checkOnline())
@@ -407,6 +424,33 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         offlineSpeechPreferred = enabled
         repository.setOfflineSpeechPreferred(enabled)
         notifyAssistant()
+    }
+
+    fun updateAvatar3DEnabled(enabled: Boolean) {
+        avatar3DEnabled = enabled
+        repository.setAvatar3DEnabled(enabled)
+    }
+
+    fun updateAvatarQuality(quality: AvatarQuality) {
+        avatarQuality = quality
+        repository.setAvatarQuality(quality)
+    }
+
+    fun updateAvatarAnimationIntensity(intensity: Float) {
+        val clamped = (Math.round(intensity * 10f) / 10f)
+            .coerceIn(SettingsRepository.MIN_AVATAR_INTENSITY, SettingsRepository.MAX_AVATAR_INTENSITY)
+        avatarAnimationIntensity = clamped
+        repository.setAvatarAnimationIntensity(clamped)
+    }
+
+    fun updateAvatarVoiceSyncEnabled(enabled: Boolean) {
+        avatarVoiceSyncEnabled = enabled
+        repository.setAvatarVoiceSyncEnabled(enabled)
+    }
+
+    fun updateAvatarBackgroundFxEnabled(enabled: Boolean) {
+        avatarBackgroundFxEnabled = enabled
+        repository.setAvatarBackgroundFxEnabled(enabled)
     }
 
     private fun notifyAssistant() {
