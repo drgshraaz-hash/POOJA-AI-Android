@@ -152,6 +152,13 @@ private fun AvatarWebViewInstance(
             val wv = webViewRef.value
             webViewRef.value = null
             if (wv != null) {
+                // Stop rAF + dispose WebGL geometries/materials/textures before WebView.destroy().
+                try {
+                    wv.evaluateJavascript(
+                        "window.PoojaAvatar && window.PoojaAvatar.dispose && window.PoojaAvatar.dispose()",
+                        null
+                    )
+                } catch (e: Exception) {}
                 try { wv.stopLoading() } catch (e: Exception) {}
                 try { wv.removeJavascriptInterface("PoojaNative") } catch (e: Exception) {}
                 try { (wv.parent as? ViewGroup)?.removeView(wv) } catch (e: Exception) {}

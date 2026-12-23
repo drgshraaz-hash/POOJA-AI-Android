@@ -25,6 +25,17 @@ jobs:
         distribution: 'temurin'
         java-version: '17'
 
+    - name: Set up Bun
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: '1.5.0'
+
+    - name: Test 3D Avatar Renderer (Bun + real GLB)
+      working-directory: avatar-src
+      run: |
+        bun install --frozen-lockfile
+        bun run test
+
     - name: Make Gradle Wrapper Executable
       run: chmod +x gradlew
 

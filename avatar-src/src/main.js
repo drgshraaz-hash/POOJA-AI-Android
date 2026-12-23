@@ -2,63 +2,52 @@
 // Runs inside an Android WebView. Kotlin drives state / real TTS events through
 // window.PoojaAvatar; this script reports readiness, errors and perf back via
 // window.PoojaNative. No network access is used.
+//
+// Phase 2.1: the bundled GLB has no authored animation clips (gltf.animations
+// is empty), so every motion here is procedural on the verified 67-joint rig
+// and its 66 facial morph targets. Rig names are discovered/inspected at load
+// time via rig.js, not blindly assumed.
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { buildSchedule, VisemeTrack, DRIVEN_SHAPES } from './lipsync.js';
+import {
+  AVATAR_STATES, createAnimState, setAnimState, updateMood, breathCurve, updateBlink,
+  updateGaze, updateNod, computeBonePose, updateMouthEnvelope, computeFaceTargets,
+  smoothFaceShapes, mouthWeightSum, clamp,
+} from './procedural.js';
+import { ANIMATED_ROLE_NAMES, inspectRig } from './rig.js';
+import {
+  presetFor, effectivePixelRatio, evaluatePerfWindow, applyMemoryTrim,
+} from './quality.js';
 
+const VERSION = '1.1.0';
 const MODEL_URL = './pooja_avatar.glb';
 const FOV = 28;
 const MODEL_VISIBLE_HEIGHT = 0.64;
 const MAX_SPEECH_CHARS = 1600;
+const MIN_INTENSITY = 0.4;
+const MAX_INTENSITY = 1.6;
 
-const QUALITY_PRESETS = {
-  low: { maxDpr: 0.9, antialias: false, fpsCap: 30, env: false },
-  medium: { maxDpr: 1.35, antialias: true, fpsCap: 60, env: true },
-  high: { maxDpr: 2.0, antialias: true, fpsCap: 60, env: true },
-};
-
-const STATE_MOODS = {
-  idle: {
-    yaw: 0.040, pitch: 0.018, roll: 0.014, biasYaw: 0.0, biasPitch: 0.0, biasRoll: 0.0,
-    browUp: 0.04, browSad: 0.04, browDown: 0.0, smile: 0.16, frown: 0.0,
-    eyeWide: 0.0, press: 0.0, gazeUp: 0.0, gazeSide: 0.0, gazeWander: 0.75,
-  },
-  listening: {
-    yaw: 0.028, pitch: 0.022, roll: 0.034, biasYaw: 0.0, biasPitch: 0.0, biasRoll: 0.030,
-    browUp: 0.22, browSad: 0.0, browDown: 0.0, smile: 0.18, frown: 0.0,
-    eyeWide: 0.16, press: 0.0, gazeUp: 0.0, gazeSide: 0.0, gazeWander: 0.35,
-  },
-  thinking: {
-    yaw: 0.020, pitch: 0.014, roll: 0.030, biasYaw: -0.040, biasPitch: -0.022, biasRoll: 0.035,
-    browUp: 0.10, browSad: 0.10, browDown: 0.26, smile: 0.04, frown: 0.0,
-    eyeWide: 0.0, press: 0.25, gazeUp: 0.55, gazeSide: 0.35, gazeWander: 0.10,
-  },
-  speaking: {
-    yaw: 0.034, pitch: 0.020, roll: 0.016, biasYaw: 0.0, biasPitch: 0.0, biasRoll: 0.0,
-    browUp: 0.16, browSad: 0.0, browDown: 0.0, smile: 0.20, frown: 0.0,
-    eyeWide: 0.05, press: 0.0, gazeUp: 0.0, gazeSide: 0.0, gazeWander: 0.45,
-  },
-  error: {
-    yaw: 0.012, pitch: 0.012, roll: 0.018, biasYaw: 0.0, biasPitch: 0.030, biasRoll: 0.050,
-    browUp: 0.08, browSad: 0.62, browDown: 0.06, smile: 0.0, frown: 0.34,
-    eyeWide: 0.0, press: 0.08, gazeUp: -0.22, gazeSide: 0.08, gazeWander: 0.15,
-  },
-};
-
-const VALID_STATES = new Set(Object.keys(STATE_MOODS));
+const ROTATED_ROLES = [
+  'spine', 'chestLower', 'chestUpper', 'neck', 'head',
+  'ponytailRoot', 'ponytail1', 'ponytail2', 'ponytail3',
+];
+const SHOULDER_ROLES = ['leftShoulder', 'rightShoulder'];
 
 const config = {
   quality: 'medium',
   intensity: 1.0,
   sync: true,
+  backgroundFx: true,
 };
 
 const app = {
   ready: false,
   failed: false,
+  disposed: false,
   paused: false,
   hidden: false,
   renderer: null,
@@ -66,34 +55,29 @@ const app = {
   camera: null,
   model: null,
   envRT: null,
-  width: 1,
-  height: 1,
   canvas: null,
   bounds: null,
-  boneNames: ['Head', 'Neck', 'Spine2', 'PonytailRoot'],
-  bones: {},
+  width: 1,
+  height: 1,
+  rig: null,
+  rigSummary: null,
+  rigBones: {},
   restQuats: {},
+  restPos: {},
   headPos: null,
   morphMeshes: [],
   shapeRegistry: new Map(),
+  clipCount: 0,
   ratioScale: 1.0,
   fpsCap: 60,
-  perf: { frames: 0, elapsed: 0, lastFps: 60, badWindows: 0, lastReported: null },
+  perf: { frames: 0, elapsed: 0, lastFps: 60, lastReported: null },
   rafId: 0,
   lastFrameMs: 0,
+  cleanupFns: [],
+  booted: false,
 };
 
-const anim = {
-  state: 'idle',
-  time: 0,
-  intensity: 1.0,
-  mood: { ...STATE_MOODS.idle },
-  shapes: Object.create(null),
-  mouthEnv: 0,
-  blink: { start: -1, dur: 0.16, next: 1.9, second: false },
-  gaze: { x: 0, y: 0, tx: 0, ty: 0, next: 0.8 },
-  nod: { start: -10, dur: 0.5, amp: 0.02, next: 1.4 },
-};
+const anim = createAnimState();
 
 const speech = {
   active: false,
@@ -107,7 +91,6 @@ const speech = {
 
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _quat = new THREE.Quaternion();
-const _vec = new THREE.Vector3();
 
 // ---------------------------------------------------------------------------
 // Native bridge (Kotlin @JavascriptInterface on window.PoojaNative)
@@ -117,9 +100,7 @@ const Native = {
   call(name, ...args) {
     try {
       const bridge = window.PoojaNative;
-      if (bridge && typeof bridge[name] === 'function') {
-        bridge[name](...args);
-      }
+      if (bridge && typeof bridge[name] === 'function') bridge[name](...args);
     } catch (e) {
       // Bridge may be unavailable in browser previews; ignore.
     }
@@ -130,46 +111,156 @@ function nowSec() {
   return performance.now() / 1000;
 }
 
-function clamp(v, lo, hi) {
-  return Math.max(lo, Math.min(hi, v));
-}
-
 function errText(e) {
   if (!e) return 'unknown error';
   if (typeof e === 'string') return e;
   return e.message || String(e);
 }
 
+/** Registers a listener that is removed on fail/dispose (lifecycle cleanup). */
+function listen(target, type, handler, options) {
+  if (!target || typeof target.addEventListener !== 'function') return;
+  try {
+    target.addEventListener(type, handler, options);
+  } catch (e) {
+    return;
+  }
+  app.cleanupFns.push(() => {
+    try {
+      if (typeof target.removeEventListener === 'function') {
+        target.removeEventListener(type, handler, options);
+      }
+    } catch (e) {}
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Resource cleanup
+// ---------------------------------------------------------------------------
+
+function disposeSceneResources() {
+  const geometries = new Set();
+  const materials = new Set();
+  const textures = new Set();
+  const collect = (root) => {
+    if (!root) return;
+    root.traverse((obj) => {
+      if (obj.geometry) geometries.add(obj.geometry);
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) {
+          if (!mat) continue;
+          materials.add(mat);
+          for (const key in mat) {
+            const value = mat[key];
+            if (value && value.isTexture) textures.add(value);
+          }
+        }
+      }
+    });
+  };
+  try { collect(app.scene); } catch (e) {}
+  try { collect(app.model); } catch (e) {}
+
+  for (const tex of textures) {
+    try { tex.dispose(); } catch (e) {}
+  }
+  for (const mat of materials) {
+    try { mat.dispose(); } catch (e) {}
+  }
+  for (const geo of geometries) {
+    try { geo.dispose(); } catch (e) {}
+  }
+  if (app.envRT) {
+    try { app.envRT.dispose(); } catch (e) {}
+  }
+}
+
+function releaseGpu() {
+  stopLoop();
+  speech.active = false;
+  if (speech.track) {
+    try { speech.track.stop(); } catch (e) {}
+  }
+  speech.track = null;
+  speech.schedule = null;
+  if (app.bounds) {
+    try { app.bounds.disconnect(); } catch (e) {}
+    app.bounds = null;
+  }
+  const cleanups = app.cleanupFns;
+  app.cleanupFns = [];
+  for (const fn of cleanups) {
+    try { fn(); } catch (e) {}
+  }
+  disposeSceneResources();
+  const renderer = app.renderer;
+  app.renderer = null;
+  if (renderer) {
+    try { if (renderer.renderLists) renderer.renderLists.dispose(); } catch (e) {}
+    try { renderer.dispose(); } catch (e) {}
+    try { if (typeof renderer.forceContextLoss === 'function') renderer.forceContextLoss(); } catch (e) {}
+  }
+  app.scene = null;
+  app.camera = null;
+  app.model = null;
+  app.envRT = null;
+  app.canvas = null;
+  app.headPos = null;
+  app.rigBones = {};
+  app.restQuats = {};
+  app.restPos = {};
+  app.morphMeshes = [];
+  app.shapeRegistry.clear();
+  app.width = 1;
+  app.height = 1;
+}
+
 function fail(reason) {
-  if (app.failed) return;
+  if (app.failed || app.disposed) return;
   app.failed = true;
   app.ready = false;
-  stopLoop();
-  try {
-    if (app.renderer) app.renderer.dispose();
-  } catch (e) {}
+  app.paused = true;
+  releaseGpu();
   Native.call('onAvatarError', String(reason || 'unknown error').slice(0, 300));
 }
 
-window.addEventListener('error', (event) => {
-  if (!app.ready) fail(`script: ${errText(event.error || event.message)}`);
+/** Full teardown, called by Kotlin before WebView.destroy() / on page unload. */
+function dispose() {
+  if (app.disposed) return;
+  app.disposed = true;
+  app.ready = false;
+  app.paused = true;
+  releaseGpu();
+}
+
+listen(window, 'error', (event) => {
+  if (!app.ready && !app.disposed) fail(`script: ${errText(event.error || event.message)}`);
 });
-window.addEventListener('unhandledrejection', (event) => {
-  if (!app.ready) fail(`promise: ${errText(event.reason)}`);
+listen(window, 'unhandledrejection', (event) => {
+  if (!app.ready && !app.disposed) fail(`promise: ${errText(event.reason)}`);
 });
+// Teardown if the page is unloaded outside Kotlin's explicit dispose call.
+listen(window, 'pagehide', () => dispose());
+listen(window, 'beforeunload', () => dispose());
 
 // ---------------------------------------------------------------------------
 // Renderer / scene setup
 // ---------------------------------------------------------------------------
 
 function pixelRatio() {
-  const preset = QUALITY_PRESETS[config.quality] || QUALITY_PRESETS.medium;
-  const base = Math.min(window.devicePixelRatio || 1, preset.maxDpr);
-  return Math.max(0.6, base * app.ratioScale);
+  const deviceDpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+  return effectivePixelRatio(config.quality, deviceDpr, app.ratioScale);
+}
+
+function applyResolution() {
+  if (!app.renderer) return;
+  app.renderer.setPixelRatio(pixelRatio());
+  app.renderer.setSize(app.width, app.height, false);
 }
 
 function resize() {
-  if (!app.renderer || app.failed) return;
+  if (!app.renderer || app.failed || app.disposed || !app.canvas) return;
   const canvas = app.canvas;
   const w = Math.max(1, Math.round(canvas.clientWidth || window.innerWidth || 1));
   const h = Math.max(1, Math.round(canvas.clientHeight || window.innerHeight || 1));
@@ -177,8 +268,7 @@ function resize() {
   app.width = w;
   app.height = h;
   try {
-    app.renderer.setPixelRatio(pixelRatio());
-    app.renderer.setSize(w, h, false);
+    applyResolution();
     if (app.headPos) frameCamera();
   } catch (e) {
     fail(`resize: ${errText(e)}`);
@@ -211,12 +301,13 @@ function addDirectionalLight(color, intensity, x, y, z) {
 }
 
 function setupScene() {
-  const preset = QUALITY_PRESETS[config.quality];
+  const preset = presetFor(config.quality);
   const renderer = new THREE.WebGLRenderer({
     canvas: app.canvas,
     alpha: true,
     antialias: preset.antialias,
     powerPreference: config.quality === 'high' ? 'high-performance' : 'default',
+    preserveDrawingBuffer: false,
   });
   app.renderer = renderer;
   renderer.setClearColor(0x000000, 0);
@@ -238,22 +329,27 @@ function setupScene() {
   addDirectionalLight(0xaee6ff, 1.35, 1.4, 2.05, -1.35);
 
   if (hasEnv) {
+    let pmrem = null;
+    let room = null;
     try {
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      const room = new RoomEnvironment(renderer);
+      pmrem = new THREE.PMREMGenerator(renderer);
+      room = new RoomEnvironment(renderer);
       const envRT = pmrem.fromScene(room, 0.04);
       app.scene.environment = envRT.texture;
       app.envRT = envRT;
-      pmrem.dispose();
-      room.traverse((o) => {
-        if (o.isMesh) {
-          if (o.geometry) o.geometry.dispose();
-          if (o.material) o.material.dispose();
-        }
-      });
     } catch (e) {
       // Environment reflections are optional — direct lights still work.
       console.warn('POOJA env setup failed', e);
+    } finally {
+      if (pmrem) { try { pmrem.dispose(); } catch (e) {} }
+      if (room) {
+        room.traverse((o) => {
+          if (o.isMesh) {
+            if (o.geometry) o.geometry.dispose();
+            if (o.material) o.material.dispose();
+          }
+        });
+      }
     }
   }
 }
@@ -299,7 +395,7 @@ function tuneMaterial(mat, meshName) {
 }
 
 function registerMesh(mesh) {
-  // Skinned meshes are animated by bones/morphs far from their rest pose bounds.
+  // Skinned meshes deform away from their rest bounds; avoid false culling.
   mesh.frustumCulled = false;
   if (mesh.material) {
     if (Array.isArray(mesh.material)) mesh.material.forEach((mat) => tuneMaterial(mat, mesh.name));
@@ -332,44 +428,183 @@ function setShape(name, value) {
   }
 }
 
+function parentNameOf(bone) {
+  return bone && bone.parent ? bone.parent.name : null;
+}
+
+/**
+ * Resolves actual GLB bones/morphs to animator roles, verifies the skeleton
+ * hierarchy, and snapshots rest transforms. Nothing is animated unless the
+ * corresponding control was found in the asset.
+ */
+function bindRig(model) {
+  const animatedBoneRoles = [];
+  const boneByName = new Map();
+  model.traverse((obj) => {
+    if (obj.isBone && obj.name && !boneByName.has(obj.name)) boneByName.set(obj.name, obj);
+  });
+
+  const rig = inspectRig(Array.from(boneByName.keys()), Array.from(app.shapeRegistry.keys()));
+  // Only the core skeleton gates readiness. Missing facial controls are
+  // reported honestly in rig.limitations and simply stay un-driven instead of
+  // faking deformation or rejecting an otherwise usable avatar.
+  if (!rig.ok) {
+    return { ok: false, message: `avatar rig missing bones: ${rig.missingRequiredBones.join(', ')}` };
+  }
+
+  const rigBones = {};
+  const restQuats = {};
+  const restPos = {};
+  for (const role of ANIMATED_ROLE_NAMES) {
+    const expected = rig.roles[role];
+    if (!expected) continue;
+    const bone = boneByName.get(expected);
+    if (!bone) continue;
+    rigBones[role] = bone;
+    restQuats[role] = bone.quaternion.clone();
+    restPos[role] = bone.position.clone();
+    animatedBoneRoles.push(role);
+  }
+
+  // Verify the torso/neck/head/shoulder hierarchy we are about to animate.
+  const hierarchy = [
+    ['spine', 'hips'],
+    ['chestLower', 'spine'],
+    ['chestUpper', 'chestLower'],
+    ['neck', 'chestUpper'],
+    ['head', 'neck'],
+    ['leftShoulder', 'chestUpper'],
+    ['rightShoulder', 'chestUpper'],
+  ];
+  for (const [childRole, parentRole] of hierarchy) {
+    const child = rigBones[childRole];
+    const expectedParent = rig.roles[parentRole];
+    if (!child || parentNameOf(child) !== expectedParent) {
+      return {
+        ok: false,
+        message: `avatar rig hierarchy mismatch: ${rig.roles[childRole] || childRole} parent is not ${expectedParent}`,
+      };
+    }
+  }
+  if (!rigBones.head) return { ok: false, message: 'avatar rig missing head bone' };
+
+  // Ponytail chain is optional; only drive it if it really hangs off the head.
+  let ponytailChain = 0;
+  if (rigBones.ponytailRoot && parentNameOf(rigBones.ponytailRoot) === rig.roles.head) {
+    ponytailChain = 1;
+    let prev = rigBones.ponytailRoot;
+    for (const role of ['ponytail1', 'ponytail2', 'ponytail3']) {
+      const next = rigBones[role];
+      if (!next || parentNameOf(next) !== prev.name) {
+        delete rigBones[role];
+        delete restQuats[role];
+        delete restPos[role];
+        continue;
+      }
+      ponytailChain += 1;
+      prev = next;
+    }
+  } else {
+    for (const role of ['ponytailRoot', 'ponytail1', 'ponytail2', 'ponytail3']) {
+      delete rigBones[role];
+      delete restQuats[role];
+      delete restPos[role];
+    }
+  }
+  // Keep only roles that survived verification.
+  const verifiedRoles = ANIMATED_ROLE_NAMES.filter((role) => !!rigBones[role]);
+
+  app.rig = rig;
+  app.rigBones = rigBones;
+  app.restQuats = restQuats;
+  app.restPos = restPos;
+  app.rigSummary = {
+    totalBones: rig.totalBones,
+    totalMorphs: rig.totalMorphs,
+    animatedBones: verifiedRoles.map((role) => rig.roles[role]),
+    hierarchy: 'verified',
+    ponytailChain,
+    missingBones: rig.missingBones,
+    limitations: rig.limitations,
+    facial: {
+      blinkSource: rig.facial.blinkSource,
+      blinkMorphs: rig.facial.blinkMorphs,
+      eyelidBones: rig.facial.eyelidBones,
+      eyeLookMorphs: rig.facial.eyeLookMorphs,
+      visemeMorphs: rig.facial.visemeMorphs.length,
+      jawMorphs: rig.facial.jawMorphs,
+      browCount: rig.facial.browCount,
+      mouthCount: rig.facial.mouthCount,
+    },
+    features: { ...rig.features, ponytailChain: ponytailChain === 4 },
+  };
+  return { ok: true, rig, animatedBoneRoles: verifiedRoles };
+}
+
+function countMeshes(root) {
+  let count = 0;
+  root.traverse((o) => { if (o.isMesh) count += 1; });
+  return count;
+}
+
+function countRigStats(root) {
+  let vertices = 0;
+  let triangles = 0;
+  root.traverse((o) => {
+    if (!o.isMesh || !o.geometry) return;
+    const pos = o.geometry.attributes.position;
+    if (pos) vertices += pos.count;
+    if (o.geometry.index) triangles += o.geometry.index.count / 3;
+    else if (pos) triangles += pos.count / 3;
+  });
+  return { vertices, triangles: Math.round(triangles) };
+}
+
 function onModelLoaded(gltf) {
+  if (app.failed || app.disposed) return;
   try {
     const model = gltf.scene;
     app.model = model;
     app.scene.add(model);
     model.updateMatrixWorld(true);
+    app.clipCount = gltf.animations ? gltf.animations.length : 0;
 
     model.traverse((obj) => {
       if (obj.isMesh) registerMesh(obj);
-      if (obj.isBone && app.boneNames.includes(obj.name)) {
-        app.bones[obj.name] = obj;
-        app.restQuats[obj.name] = obj.quaternion.clone();
-      }
     });
 
-    const head = app.bones.Head;
-    if (head) {
-      app.headPos = new THREE.Vector3();
-      head.getWorldPosition(app.headPos);
-    } else {
-      app.headPos = new THREE.Vector3(0, 1.56, 0.03);
-    }
-
-    // Sanity check: we need at least the jaw + blink morphs to animate.
-    if (!app.shapeRegistry.has('jawOpen') || !app.shapeRegistry.has('eyeBlinkLeft')) {
-      fail('avatar rig missing morph targets');
+    const bound = bindRig(model);
+    if (!bound.ok) {
+      fail(bound.message);
       return;
     }
 
-    frameCamera();
-    app.ready = true;
+    // Reset animated bones to rest before the first rendered pose.
+    const rootModel = app.model;
+    rootModel.updateMatrixWorld(true);
+    const headBone = app.rigBones.head;
+    app.headPos = new THREE.Vector3();
+    headBone.getWorldPosition(app.headPos);
+
+    const stats = countRigStats(model);
     const info = {
       ms: Math.round(performance.now()),
+      version: VERSION,
+      quality: config.quality,
       morphMeshes: app.morphMeshes.length,
       shapes: app.shapeRegistry.size,
       meshes: countMeshes(model),
-      quality: config.quality,
+      vertices: stats.vertices,
+      triangles: stats.triangles,
+      clips: app.clipCount,
+      procedural: true,
+      rig: app.rigSummary,
     };
+
+    frameCamera();
+    app.ready = true;
+    app.perf.frames = 0;
+    app.perf.elapsed = 0;
     Native.call('onAvatarReady', JSON.stringify(info));
     startLoop();
   } catch (e) {
@@ -377,22 +612,20 @@ function onModelLoaded(gltf) {
   }
 }
 
-function countMeshes(root) {
-  let count = 0;
-  root.traverse((o) => {
-    if (o.isMesh) count += 1;
-  });
-  return count;
-}
-
 function loadModel() {
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
   loader.load(
     MODEL_URL,
-    onModelLoaded,
+    (gltf) => {
+      if (app.failed || app.disposed) return;
+      onModelLoaded(gltf);
+    },
     undefined,
-    (err) => fail(`model load: ${errText(err && err.message ? err.message : err)}`)
+    (err) => {
+      if (app.failed || app.disposed) return;
+      fail(`model load: ${errText(err && err.message ? err.message : err)}`);
+    }
   );
 }
 
@@ -408,23 +641,26 @@ function stopSpeech() {
 /**
  * info: { active, session, seq, text, rate, rangeStart, rangeEnd }
  * - `session` increments on every TTS onStart.
- * - `seq` increments on every onRangeStart / onDone / onError.
+ * - `seq` increments on every onRangeStart / onDone / onError / onStop.
  */
 function setSpeech(info) {
-  if (!info || typeof info !== 'object') return;
+  if (app.disposed || !info || typeof info !== 'object') return;
   const active = !!info.active;
+  const session = typeof info.session === 'number' ? info.session : (active ? -1 : speech.session);
+  if (session < speech.session) return; // stale snapshot from an older utterance
   if (!active) {
     stopSpeech();
+    speech.session = session;
     speech.seq = typeof info.seq === 'number' ? info.seq : speech.seq;
     return;
   }
-  const session = typeof info.session === 'number' ? info.session : -1;
   const seq = typeof info.seq === 'number' ? info.seq : 0;
   const rate = clamp(Number(info.rate) || 1, 0.5, 2);
   const rangeStart = Math.max(0, Number(info.rangeStart) || 0);
   const now = nowSec();
 
   if (session !== speech.session || !speech.active || !speech.track) {
+    if (speech.track) speech.track.stop();
     speech.session = session;
     speech.seq = seq;
     speech.rate = rate;
@@ -446,282 +682,130 @@ function setSpeech(info) {
 }
 
 // ---------------------------------------------------------------------------
-// Per-frame animation
+// Per-frame procedural animation application
 // ---------------------------------------------------------------------------
 
-function scheduleNextNod() {
-  const state = anim.state;
-  const nd = anim.nod;
-  if (state === 'listening') {
-    nd.start = anim.time;
-    nd.dur = 0.55;
-    nd.amp = 0.045 + Math.random() * 0.03;
-    nd.next = anim.time + 2.3 + Math.random() * 2.3;
-    return true;
-  }
-  if (state === 'speaking' && speech.active && config.sync) {
-    nd.start = anim.time;
-    nd.dur = 0.42;
-    nd.amp = 0.018 + Math.random() * 0.018;
-    nd.next = anim.time + 1.2 + Math.random() * 1.7;
-    return true;
-  }
-  if (state === 'idle') {
-    if (Math.random() < 0.35) {
-      nd.start = anim.time;
-      nd.dur = 0.5;
-      nd.amp = 0.012;
-    }
-    nd.next = anim.time + 5.5 + Math.random() * 4.5;
-    return false;
-  }
-  nd.next = anim.time + 0.8;
-  return false;
-}
-
-function updateMood(dt) {
-  const target = STATE_MOODS[anim.state] || STATE_MOODS.idle;
-  const k = 1 - Math.exp(-dt * 3.6);
-  const m = anim.mood;
-  for (const key in target) {
-    m[key] += (target[key] - m[key]) * k;
-  }
-}
-
-function updateBlink() {
-  const b = anim.blink;
-  if (anim.time >= b.next && b.start < 0) {
-    b.start = anim.time;
-    b.dur = 0.16;
-    b.second = Math.random() < 0.22;
-    b.next = anim.time + 2.2 + Math.random() * 3.4;
-  }
-  if (b.start < 0) return 0;
-  const e = anim.time - b.start;
-  if (e < 0) return 0;
-  if (e <= b.dur) {
-    const p = e / b.dur;
-    const shape = p < 0.38 ? p / 0.38 : 1 - (p - 0.38) / 0.62;
-    return Math.sin(clamp(shape, 0, 1) * Math.PI * 0.5);
-  }
-  if (b.second) {
-    b.second = false;
-    b.start = anim.time + 0.07;
-  } else {
-    b.start = -1;
-  }
-  return 0;
-}
-
-function updateGaze(dt) {
-  const g = anim.gaze;
-  const moodTarget = STATE_MOODS[anim.state] || STATE_MOODS.idle;
-  if (anim.time >= g.next) {
-    const wander = moodTarget.gazeWander;
-    g.tx = (Math.random() * 2 - 1) * wander + moodTarget.gazeSide;
-    g.ty = (Math.random() * 2 - 1) * wander * 0.55 + moodTarget.gazeUp;
-    g.next = anim.time + 1.1 + Math.random() * 2.2;
-  }
-  const k = 1 - Math.exp(-dt * 7.0);
-  g.x += (g.tx - g.x) * k;
-  g.y += (g.ty - g.y) * k;
-  g.x = clamp(g.x, -1, 1);
-  g.y = clamp(g.y, -1, 1);
-}
-
-function updateBones(dt, nodAngle) {
-  const K = anim.intensity;
-  const t = anim.time;
-  const m = anim.mood;
-  const g = anim.gaze;
-  const yaw = m.biasYaw + (Math.sin(t * 0.42) * 0.7 + Math.sin(t * 0.19 + 1.7) * 0.3) * m.yaw * 2.0 * K + g.x * 0.032 * K;
-  const pitch = m.biasPitch + (Math.sin(t * 0.53 + 0.6) * 0.65 + Math.sin(t * 0.23 + 0.2) * 0.35) * m.pitch * 2.0 * K + nodAngle * K;
-  const roll = m.biasRoll + Math.sin(t * 0.31 + 2.1) * m.roll * 2.0 * K;
-
-  const bones = app.bones;
-  const rest = app.restQuats;
-
-  if (bones.Head) {
-    _euler.set(pitch * 0.6, yaw * 0.62, roll * 0.6, 'YXZ');
+function applyBonePose(pose) {
+  for (let i = 0; i < ROTATED_ROLES.length; i++) {
+    const role = ROTATED_ROLES[i];
+    const bone = app.rigBones[role];
+    const rest = app.restQuats[role];
+    if (!bone || !rest) continue;
+    const p = pose[role] || { x: 0, y: 0, z: 0 };
+    _euler.set(p.x || 0, p.y || 0, p.z || 0, 'YXZ');
     _quat.setFromEuler(_euler);
-    bones.Head.quaternion.copy(rest.Head).multiply(_quat);
+    bone.quaternion.copy(rest).multiply(_quat);
   }
-  if (bones.Neck) {
-    _euler.set(pitch * 0.28, yaw * 0.3, roll * 0.3, 'YXZ');
-    _quat.setFromEuler(_euler);
-    bones.Neck.quaternion.copy(rest.Neck).multiply(_quat);
-  }
-  if (bones.Spine2) {
-    const breath = Math.sin(t * 1.25) * 0.012 * K;
-    _euler.set(pitch * 0.12 + breath, yaw * 0.1, roll * 0.1, 'YXZ');
-    _quat.setFromEuler(_euler);
-    bones.Spine2.quaternion.copy(rest.Spine2).multiply(_quat);
-  }
-  if (bones.PonytailRoot) {
-    _euler.set(0, Math.sin(t * 0.42 - 0.9) * 0.035 * K + yaw * 0.25, Math.sin(t * 0.46 - 0.4) * 0.03 * K + roll * 0.5, 'YXZ');
-    _quat.setFromEuler(_euler);
-    bones.PonytailRoot.quaternion.copy(rest.PonytailRoot).multiply(_quat);
+  const lift = pose.shoulderY || 0;
+  for (let i = 0; i < SHOULDER_ROLES.length; i++) {
+    const role = SHOULDER_ROLES[i];
+    const bone = app.rigBones[role];
+    const rest = app.restPos[role];
+    if (!bone || !rest) continue;
+    bone.position.copy(rest);
+    bone.position.y += lift;
   }
 }
 
-function updateFace(dt, now, blink, nodAngle) {
-  const t = anim.time;
-  const m = anim.mood;
-  const g = anim.gaze;
-  const targets = Object.create(null);
-  const add = (name, value) => {
-    if (value > 0) targets[name] = (targets[name] || 0) + value;
-  };
-
-  // ---- Mouth envelope: strictly gated by real TTS playback state ----
-  const talking = speech.active && config.sync && !!speech.track;
-  const envTarget = talking ? 1 : 0;
-  const envRate = talking ? 22 : 13;
-  anim.mouthEnv += (envTarget - anim.mouthEnv) * (1 - Math.exp(-dt * envRate));
-  if (!talking && anim.mouthEnv < 0.0015) anim.mouthEnv = 0;
-
-  let sample = null;
-  if (talking && anim.mouthEnv > 0) {
-    sample = speech.track.sample(now);
-  }
-  const talkBob = talking && sample && sample.envelope > 0 ? (0.5 + 0.5 * Math.sin(t * 9.0)) : 0;
-
-  // ---- Blink & gaze ----
-  add('eyeBlinkLeft', blink);
-  add('eyeBlinkRight', blink);
-  const gAmt = 0.58;
-  if (g.x >= 0) {
-    add('eyeLookOutLeft', g.x * gAmt);
-    add('eyeLookInRight', g.x * gAmt);
-  } else {
-    add('eyeLookInLeft', -g.x * gAmt);
-    add('eyeLookOutRight', -g.x * gAmt);
-  }
-  if (g.y >= 0) {
-    add('eyeLookUpLeft', g.y * gAmt * 0.9);
-    add('eyeLookUpRight', g.y * gAmt * 0.9);
-  } else {
-    add('eyeLookDownLeft', -g.y * gAmt * 0.9);
-    add('eyeLookDownRight', -g.y * gAmt * 0.9);
-  }
-
-  // ---- Brows, cheeks, resting lips ----
-  add('browInnerUp', m.browSad * 0.75 + m.browUp * 0.38 + talkBob * 0.06);
-  add('browOuterUpLeft', m.browUp * 0.62);
-  add('browOuterUpRight', m.browUp * 0.62);
-  add('browDownLeft', m.browDown * 0.62);
-  add('browDownRight', m.browDown * 0.62);
-  add('eyeWideLeft', m.eyeWide);
-  add('eyeWideRight', m.eyeWide);
-  add('eyeSquintLeft', m.browDown * 0.22 + m.smile * 0.1);
-  add('eyeSquintRight', m.browDown * 0.22 + m.smile * 0.1);
-  add('cheekSquintLeft', m.smile * 0.38);
-  add('cheekSquintRight', m.smile * 0.38);
-  add('mouthSmileLeft', m.smile * 0.8);
-  add('mouthSmileRight', m.smile * 0.8);
-  add('mouthFrownLeft', m.frown * 0.8);
-  add('mouthFrownRight', m.frown * 0.8);
-  add('mouthPressLeft', m.press * 0.6);
-  add('mouthPressRight', m.press * 0.6);
-  if (talking && sample && sample.envelope > 0) {
-    add('mouthSmileLeft', talkBob * 0.05);
-    add('mouthSmileRight', talkBob * 0.05);
-  }
-
-  // ---- Viseme weights from real TTS-driven track ----
-  if (sample && sample.weights && anim.mouthEnv > 0.0005 && sample.envelope > 0) {
-    const e = anim.mouthEnv * sample.envelope;
-    for (const name in sample.weights) {
-      add(name, sample.weights[name] * e);
-    }
-  }
-
-  // ---- Smooth & write to every mesh exposing the morph target ----
-  const alphaFast = 1 - Math.exp(-dt * 26);
-  const alphaSlow = 1 - Math.exp(-dt * 14);
-  const shapes = anim.shapes;
+function applyFaceShapes(shapes) {
   for (let i = 0; i < DRIVEN_SHAPES.length; i++) {
     const name = DRIVEN_SHAPES[i];
-    const target = clamp(targets[name] || 0, 0, 1);
-    const cur = shapes[name] || 0;
-    const isMouth = name === 'jawOpen' || name.indexOf('viseme_') === 0 || name === 'mouthClose' ||
-      name === 'mouthFunnel' || name === 'mouthPucker' || name === 'mouthRollLower' ||
-      name.indexOf('mouthLowerDown') === 0 || name === 'tongueOut';
-    const rate = talking && isMouth ? alphaFast : alphaSlow;
-    let val = cur + (target - cur) * rate;
-    if (val < 0.002 && target === 0) val = 0;
-    shapes[name] = val;
-    setShape(name, val);
+    setShape(name, shapes[name] || 0);
   }
 }
 
 function updateAnimation(dt, now) {
   anim.time += dt;
+  anim.intensity = config.intensity;
 
-  updateMood(dt);
-  updateGaze(dt);
-  const blink = updateBlink();
+  updateMood(anim, dt);
+  updateGaze(anim, dt);
+  const blink = updateBlink(anim);
 
-  const nd = anim.nod;
-  let nodAngle = 0;
-  if (anim.time >= nd.next) {
-    scheduleNextNod();
+  // Mouth/viseme track is allowed to run ONLY while real TTS is playing,
+  // voice-sync is enabled, and a viseme track exists. Assistant mode alone
+  // (e.g. SPEAKING before onStart) never opens the mouth.
+  const talking = speech.active && config.sync && !!speech.track;
+  const nodAngle = updateNod(anim, speech.active);
+  updateMouthEnvelope(anim, dt, talking);
+
+  let sample = null;
+  if (talking && anim.mouthEnv > 0.0005) {
+    sample = speech.track.sample(now);
   }
-  const ne = anim.time - nd.start;
-  if (ne >= 0 && ne <= nd.dur) {
-    const p = ne / nd.dur;
-    nodAngle = Math.pow(Math.sin(p * Math.PI), 2) * nd.amp;
-  }
+  const speechPulse = talking && sample
+    ? anim.mouthEnv * clamp(sample.envelope || 0, 0, 1)
+    : 0;
 
-  updateBones(dt, nodAngle);
-  updateFace(dt, now, blink, nodAngle);
+  const breath = breathCurve(anim.time).value;
+  const pose = computeBonePose(anim, {
+    breath,
+    nodAngle,
+    speechEnv: speechPulse,
+  });
+  applyBonePose(pose);
+
+  const targets = computeFaceTargets(anim, { blink, talking, sample });
+  const shapes = smoothFaceShapes(anim, targets, dt, talking);
+  applyFaceShapes(shapes);
+
+  anim.lastBlink = blink;
+  anim.lastBreath = clamp(breath * (anim.mood.breath || 1), -1.2, 1.2);
+  anim.lastNod = nodAngle;
+  anim.lastSpeechPulse = speechPulse;
 }
 
 // ---------------------------------------------------------------------------
 // Render loop, adaptive quality, lifecycle
 // ---------------------------------------------------------------------------
 
+function emitPerf(fps, extra) {
+  const report = JSON.stringify({
+    fps: Math.round(fps),
+    ratio: +pixelRatio().toFixed(2),
+    scale: +app.ratioScale.toFixed(2),
+    fpsCap: app.fpsCap,
+    quality: config.quality,
+    ...extra,
+  });
+  if (report !== app.perf.lastReported) {
+    app.perf.lastReported = report;
+    Native.call('onPerf', report);
+  }
+}
+
 function perfTick(realDt) {
   const p = app.perf;
   p.frames += 1;
   p.elapsed += realDt;
-  if (p.frames >= 8 && p.elapsed >= 2.5) {
-    const fps = p.frames / p.elapsed;
-    p.lastFps = fps;
-    let changed = false;
-    if (fps < 23 && app.ratioScale > 0.66) {
-      app.ratioScale = Math.max(0.65, app.ratioScale * 0.85);
-      app.renderer.setPixelRatio(pixelRatio());
-      app.renderer.setSize(app.width, app.height, false);
-      changed = true;
+  if ((p.frames < 8 && p.elapsed < 6) || p.elapsed < 2.5) return;
+
+  const fps = p.frames / p.elapsed;
+  p.lastFps = fps;
+  const adj = evaluatePerfWindow({
+    fps,
+    ratioScale: app.ratioScale,
+    fpsCap: app.fpsCap,
+    quality: config.quality,
+  });
+  if (adj.changed) {
+    app.ratioScale = adj.ratioScale;
+    app.fpsCap = adj.fpsCap;
+    try {
+      applyResolution();
+    } catch (e) {
+      fail(`quality: ${errText(e)}`);
+      return;
     }
-    if (fps < 17 && app.fpsCap > 30) {
-      app.fpsCap = 30;
-      changed = true;
-    }
-    if (fps < 18) p.badWindows += 1;
-    else p.badWindows = 0;
-    if (changed) {
-      const report = JSON.stringify({
-        fps: Math.round(fps),
-        ratio: +pixelRatio().toFixed(2),
-        scale: +app.ratioScale.toFixed(2),
-        fpsCap: app.fpsCap,
-        quality: config.quality,
-      });
-      if (report !== p.lastReported) {
-        p.lastReported = report;
-        Native.call('onPerf', report);
-      }
-    }
-    p.frames = 0;
-    p.elapsed = 0;
+    emitPerf(fps, { reason: 'adaptive' });
   }
+  p.frames = 0;
+  p.elapsed = 0;
 }
 
 function frame(ts) {
   app.rafId = 0;
-  if (app.paused || app.hidden || app.failed || !app.ready) return;
+  if (app.paused || app.hidden || app.failed || app.disposed || !app.ready) return;
   app.rafId = requestAnimationFrame(frame);
 
   const minInterval = 1000 / app.fpsCap;
@@ -742,7 +826,7 @@ function frame(ts) {
 }
 
 function startLoop() {
-  if (app.rafId || app.paused || app.hidden || app.failed || !app.ready) return;
+  if (app.rafId || app.paused || app.hidden || app.failed || app.disposed || !app.ready) return;
   app.lastFrameMs = performance.now();
   app.perf.frames = 0;
   app.perf.elapsed = 0;
@@ -750,11 +834,14 @@ function startLoop() {
 }
 
 function stopLoop() {
-  if (app.rafId) cancelAnimationFrame(app.rafId);
+  if (app.rafId) {
+    try { cancelAnimationFrame(app.rafId); } catch (e) {}
+  }
   app.rafId = 0;
 }
 
 function setPaused(paused) {
+  if (app.disposed) return;
   app.paused = !!paused;
   if (app.paused) stopLoop();
   else startLoop();
@@ -765,77 +852,86 @@ function setPaused(paused) {
 // ---------------------------------------------------------------------------
 
 function setState(state) {
-  const next = VALID_STATES.has(state) ? state : 'idle';
-  if (anim.state === next) return;
-  anim.state = next;
-  anim.gaze.next = Math.min(anim.gaze.next, anim.time + 0.2);
-  if (next === 'listening' || next === 'speaking') {
-    anim.nod.next = Math.min(anim.nod.next, anim.time + 0.25);
-  }
+  if (app.disposed) return;
+  const next = typeof state === 'string' ? state.trim().toLowerCase() : '';
+  setAnimState(anim, next);
 }
 
 function setConfig(cfg) {
-  if (!cfg || typeof cfg !== 'object') return;
+  if (app.disposed || !cfg || typeof cfg !== 'object') return;
   if (typeof cfg.intensity === 'number' && isFinite(cfg.intensity)) {
-    config.intensity = clamp(cfg.intensity, 0.35, 1.6);
+    config.intensity = clamp(cfg.intensity, MIN_INTENSITY, MAX_INTENSITY);
     anim.intensity = config.intensity;
   }
-  if (typeof cfg.voiceSync === 'boolean') {
-    config.sync = cfg.voiceSync;
-  }
+  if (typeof cfg.voiceSync === 'boolean') config.sync = cfg.voiceSync;
+  if (typeof cfg.backgroundFx === 'boolean') config.backgroundFx = cfg.backgroundFx;
 }
 
 function debugInfo() {
+  const active = speech.track && speech.active;
   return JSON.stringify({
-    version: '1.0.0',
+    version: VERSION,
     ready: app.ready,
     failed: app.failed,
+    disposed: app.disposed,
+    paused: app.paused,
     quality: config.quality,
     state: anim.state,
     width: app.width,
     height: app.height,
     ratio: app.renderer ? +app.renderer.getPixelRatio().toFixed(3) : 0,
+    ratioScale: +app.ratioScale.toFixed(2),
     fps: +app.perf.lastFps.toFixed(1),
     fpsCap: app.fpsCap,
+    joints: app.rig ? app.rig.totalBones : 0,
+    animatedBones: Object.keys(app.rigBones).length,
     morphMeshes: app.morphMeshes.length,
     shapes: app.shapeRegistry.size,
-    mouthEnv: +anim.mouthEnv.toFixed(3),
+    clips: app.clipCount,
+    rig: app.rigSummary,
+    anim: {
+      blink: +anim.lastBlink.toFixed(3),
+      breath: +anim.lastBreath.toFixed(3),
+      nod: +anim.lastNod.toFixed(4),
+      speechPulse: +anim.lastSpeechPulse.toFixed(3),
+      mouthEnv: +anim.mouthEnv.toFixed(3),
+      mouthWeight: +mouthWeightSum(anim.shapes).toFixed(3),
+    },
     speechActive: speech.active,
     speechSession: speech.session,
     speechSeq: speech.seq,
-    viseme: speech.track && speech.active ? speech.track.sample(nowSec()).viseme : null,
+    talking: !!(speech.active && config.sync && speech.track),
+    viseme: active ? speech.track.sample(nowSec()).viseme : null,
   });
 }
 
 /** Called on Android low-memory / trim signals: drop resolution and cap at 30fps. */
 function reduceQuality(reason) {
-  if (!app.renderer || app.failed) return;
-  app.ratioScale = Math.max(0.65, app.ratioScale * 0.8);
-  app.fpsCap = 30;
+  if (!app.renderer || app.failed || app.disposed) return;
+  const lowMemory = reason === 'lowmem';
+  const next = applyMemoryTrim({ ratioScale: app.ratioScale, fpsCap: app.fpsCap }, lowMemory);
+  app.ratioScale = next.ratioScale;
+  app.fpsCap = next.fpsCap;
   try {
-    app.renderer.setPixelRatio(pixelRatio());
-    app.renderer.setSize(app.width, app.height, false);
+    applyResolution();
   } catch (e) {}
-  const report = JSON.stringify({
-    fps: Math.round(app.perf.lastFps),
-    ratio: +pixelRatio().toFixed(2),
-    scale: +app.ratioScale.toFixed(2),
-    fpsCap: app.fpsCap,
-    quality: config.quality,
-    reason: String(reason || 'memory').slice(0, 24),
-  });
-  app.perf.lastReported = report;
-  Native.call('onPerf', report);
+  emitPerf(app.perf.lastFps, { reason: String(reason || 'memory').slice(0, 24) });
+}
+
+function getRigInfo() {
+  return JSON.stringify(app.rig || null);
 }
 
 window.PoojaAvatar = {
+  version: VERSION,
   setState,
   setSpeech,
   setConfig,
   setPaused,
   reduceQuality,
   debugInfo,
-  version: '1.0.0',
+  getRigInfo,
+  dispose,
 };
 
 // ---------------------------------------------------------------------------
@@ -843,20 +939,23 @@ window.PoojaAvatar = {
 // ---------------------------------------------------------------------------
 
 function boot() {
+  if (app.booted || app.disposed || app.failed) return;
+  app.booted = true;
   try {
     const params = new URLSearchParams(window.location.search);
     const q = params.get('quality');
-    config.quality = q === 'low' || q === 'high' ? q : 'medium';
+    config.quality = (q === 'low' || q === 'high') ? q : 'medium';
     const intens = parseFloat(params.get('intensity') || '1');
-    config.intensity = clamp(isFinite(intens) ? intens : 1, 0.35, 1.6);
+    config.intensity = clamp(isFinite(intens) ? intens : 1, MIN_INTENSITY, MAX_INTENSITY);
     anim.intensity = config.intensity;
     config.sync = params.get('sync') !== '0';
-    app.fpsCap = QUALITY_PRESETS[config.quality].fpsCap;
+    config.backgroundFx = params.get('fx') !== '0';
+    app.fpsCap = presetFor(config.quality).fpsCap;
 
     const canvas = document.getElementById('avatar-canvas');
     if (!canvas) throw new Error('canvas element missing');
     app.canvas = canvas;
-    canvas.addEventListener('webglcontextlost', (event) => {
+    listen(canvas, 'webglcontextlost', (event) => {
       try { event.preventDefault(); } catch (e) {}
       fail('WebGL context lost');
     }, false);
@@ -869,8 +968,8 @@ function boot() {
       app.bounds = new ResizeObserver(() => resize());
       app.bounds.observe(canvas);
     }
-    window.addEventListener('resize', resize);
-    document.addEventListener('visibilitychange', () => {
+    listen(window, 'resize', resize);
+    listen(document, 'visibilitychange', () => {
       app.hidden = !!document.hidden;
       if (app.hidden) stopLoop();
       else startLoop();
