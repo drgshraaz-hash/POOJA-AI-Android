@@ -156,6 +156,14 @@ fun SettingsScreen(
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
 
+                AutoModeCard(
+                    isActive = activeProvider == AiProvider.AUTO,
+                    configuredProviders = AiProvider.apiProviders.filter {
+                        settingsViewModel.isProviderConfigured(it)
+                    },
+                    onActivate = { settingsViewModel.activateProvider(AiProvider.AUTO) }
+                )
+
                 ProviderCard(
                     provider = AiProvider.GEMINI,
                     state = settingsViewModel.stateFor(AiProvider.GEMINI),
@@ -181,7 +189,7 @@ fun SettingsScreen(
                     onSaveKey = { settingsViewModel.saveApiKey(AiProvider.DEEPSEEK) },
                     onRemoveKey = { settingsViewModel.removeApiKey(AiProvider.DEEPSEEK) },
                     onTestConnection = { settingsViewModel.testConnection(AiProvider.DEEPSEEK) },
-                    onFetchModels = null
+                    onFetchModels = { settingsViewModel.fetchModels(AiProvider.DEEPSEEK) }
                 )
 
                 ProviderCard(
@@ -195,7 +203,7 @@ fun SettingsScreen(
                     onSaveKey = { settingsViewModel.saveApiKey(AiProvider.CUSTOM) },
                     onRemoveKey = { settingsViewModel.removeApiKey(AiProvider.CUSTOM) },
                     onTestConnection = { settingsViewModel.testConnection(AiProvider.CUSTOM) },
-                    onFetchModels = null
+                    onFetchModels = { settingsViewModel.fetchModels(AiProvider.CUSTOM) }
                 )
 
                 // ---------------- VOICE SETTINGS ----------------
@@ -643,7 +651,29 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    if (activeProvider == AiProvider.CUSTOM) {
+                    if (activeProvider == AiProvider.AUTO) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Auto Mode: Gemini → DeepSeek → Custom के क्रम में जो Provider configured और उपलब्ध हो, उसी से जवाब देगी और असली Provider का नाम जवाब के नीचे दिखाएगी।",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 10.sp
+                            )
+                        }
+                    } else if (activeProvider == AiProvider.CUSTOM) {
                         OutlinedTextField(
                             value = activeState.model,
                             onValueChange = { settingsViewModel.updateModel(AiProvider.CUSTOM, it) },
@@ -688,7 +718,19 @@ fun SettingsScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    ToggleRow(
+                        title = "Web Search (ताज़ा जानकारी)",
+                        subtitle = "समाचार, मौसम, कीमत जैसे सवालों पर इंटरनेट से ताज़ा परिणाम लेकर AI को दिए जाएँगे",
+                        checked = settingsViewModel.webSearchEnabled,
+                        onCheckedChange = {
+                            settingsViewModel.updateWebSearchEnabled(it)
+                            feedback = if (it) "Web Search चालू है।" else "Web Search बंद है।"
+                        }
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     OutlinedButton(
                         onClick = {
@@ -844,6 +886,92 @@ private fun SettingsTopBar(onBack: () -> Unit) {
     }
 }
 
+@Composable
+private fun AutoModeCard(
+    isActive: Boolean,
+    configuredProviders: List<AiProvider>,
+    onActivate: () -> Unit
+) {
+    GlassCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = AiProvider.AUTO.label,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Gemini → DeepSeek → Custom (जो उपलब्ध हो)",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                        .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "ACTIVE",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
+                    )
+                }
+            } else {
+                TextButton(
+                    onClick = onActivate,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "Use This",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = if (configuredProviders.isEmpty()) {
+                "अभी कोई Provider configured नहीं है। नीचे Gemini या DeepSeek की API Key सेव करें; Auto Mode तभी काम करेगा।"
+            } else {
+                "Configured: " + configuredProviders.joinToString(", ") { it.label } +
+                    " — Auto Mode हर बार असली इस्तेमाल हुए Provider का नाम जवाब के साथ दिखाएगी।"
+            },
+            color = if (configuredProviders.isEmpty()) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 10.sp
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProviderCard(
@@ -889,6 +1017,7 @@ private fun ProviderCard(
             ) {
                 Icon(
                     imageVector = when (provider) {
+                        AiProvider.AUTO -> Icons.Default.AutoAwesome
                         AiProvider.GEMINI -> Icons.Default.AutoAwesome
                         AiProvider.DEEPSEEK -> Icons.Default.Psychology
                         AiProvider.CUSTOM -> Icons.Default.Tune
@@ -908,6 +1037,7 @@ private fun ProviderCard(
                 )
                 Text(
                     text = when (provider) {
+                        AiProvider.AUTO -> "Smart routing"
                         AiProvider.GEMINI -> "https://generativelanguage.googleapis.com"
                         AiProvider.DEEPSEEK -> "https://api.deepseek.com"
                         AiProvider.CUSTOM -> "OpenAI-compatible endpoint"
@@ -1077,7 +1207,7 @@ private fun ProviderCard(
         if (onFetchModels != null) {
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Gemini की उपलब्ध Models आपकी API Key से सीधे API द्वारा लाई जा सकती हैं।",
+                text = "${provider.label} की उपलब्ध Models आपकी API Key से सीधे API द्वारा लाई जा सकती हैं।",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 10.sp
             )
@@ -1103,7 +1233,7 @@ private fun ProviderCard(
                 }
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (state.isFetchingModels) "Models लोड हो रहे हैं..." else "Gemini Models API से लाएँ",
+                    text = if (state.isFetchingModels) "Models लोड हो रहे हैं..." else "${provider.label} Models API से लाएँ",
                     color = MaterialTheme.colorScheme.primary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold

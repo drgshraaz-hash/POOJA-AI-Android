@@ -8,6 +8,11 @@ enum class AiProvider(
     val defaultModel: String,
     val models: List<String>
 ) {
+    AUTO(
+        label = "Auto (Smart)",
+        defaultModel = "",
+        models = emptyList()
+    ),
     GEMINI(
         label = "Google Gemini",
         defaultModel = "gemini-helium",
@@ -33,7 +38,13 @@ enum class AiProvider(
         models = emptyList()
     );
 
+    val isRealProvider: Boolean
+        get() = this != AUTO
+
     companion object {
+        /** Providers that can actually be called; AUTO is a routing mode, not an endpoint. */
+        val apiProviders: List<AiProvider> = listOf(GEMINI, DEEPSEEK, CUSTOM)
+
         fun fromName(name: String?): AiProvider =
             values().firstOrNull { it.name == name } ?: GEMINI
     }
@@ -226,6 +237,23 @@ class SettingsRepository(context: Context) {
         prefs.edit().putBoolean(KEY_OFFLINE_SPEECH, enabled).apply()
     }
 
+    fun isWebSearchEnabled(): Boolean = prefs.getBoolean(KEY_WEB_SEARCH, true)
+
+    fun setWebSearchEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_WEB_SEARCH, enabled).apply()
+    }
+
+    fun getActiveConversationId(): Long? =
+        prefs.getLong(KEY_ACTIVE_CONVERSATION, 0L).takeIf { it > 0L }
+
+    fun setActiveConversationId(id: Long) {
+        prefs.edit().putLong(KEY_ACTIVE_CONVERSATION, id).apply()
+    }
+
+    fun clearActiveConversationId() {
+        prefs.edit().remove(KEY_ACTIVE_CONVERSATION).apply()
+    }
+
     private fun secretName(provider: AiProvider): String =
         "api_key_${provider.name.lowercase()}"
 
@@ -258,5 +286,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_CONTINUOUS = "continuous_conversation"
         private const val KEY_BARGE_IN = "barge_in_enabled"
         private const val KEY_OFFLINE_SPEECH = "offline_speech_preferred"
+        private const val KEY_WEB_SEARCH = "web_search_enabled"
+        private const val KEY_ACTIVE_CONVERSATION = "active_conversation_id"
     }
 }

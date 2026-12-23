@@ -20,12 +20,13 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
 import com.pooja.ai.MainActivity
-import com.pooja.ai.data.local.ChatMessageEntity
 import com.pooja.ai.data.local.PoojaDatabase
 import com.pooja.ai.data.repository.AiTurn
+import com.pooja.ai.data.repository.ConversationRepository
 import com.pooja.ai.data.repository.SmartAiRouter
 import com.pooja.ai.data.settings.SettingsRepository
 import com.pooja.ai.data.voice.PoojaVoiceManager
+import com.pooja.ai.ui.components.MarkdownParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -65,7 +66,9 @@ class PoojaAssistantService : Service(), RecognitionListener {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val db by lazy { PoojaDatabase.getDatabase(this) }
+    private val conversations by lazy { ConversationRepository(db, settings) }
     private val bargeIn by lazy { BargeInDetector(this) { handleBargeIn() } }
+    private var activeVoiceConversationId: Long? = null
 
     private var active = false
     private var paused = false
@@ -810,8 +813,12 @@ class PoojaAssistantService : Service(), RecognitionListener {
         updateMode(AssistantMode.UNDERSTANDING, "समझ रही हूँ...")
         serviceScope.launch {
             try {
+                val conversationId = withContext(Dispatchers.IO) {
+                    conversations.ensureActiveConversation().id
+                }
+                activeVoiceConversationId = conversationId
                 withContext(Dispatchers.IO) {
-                    db.chatMessageDao().insertMessage(ChatMessageEntity(role = "user", text = text))
+                    conversations.appendMessage(conversationId, "user", text)
                 }
                 val memoryDao = db.memoryDao()
                 val savedPreference = try {
@@ -821,7 +828,12 @@ class PoojaAssistantService : Service(), RecognitionListener {
                 }
                 val prefix = if (savedPreference != null) "याद रख लिया! " else ""
 
-                val outcome = processor.handle(text)
+                // Explicit provider directives like "DeepSeek से पूछो कि ..." go to AI,
+                // not to the offline phone-command processor.
+                val routed = RequestRouter.extractProviderDirective(text)
+                val providerOverride = routed.provider
+                val effectivePrompt = routed.cleanedPrompt.ifBlank { text }
+                val outcome = if (providerOverride == null) processor.handle(text) else null
                 when (outcome) {
                     is CommandOutcome.Confirm -> {
                         pendingAction = outcome.action
@@ -830,25 +842,25 @@ class PoojaAssistantService : Service(), RecognitionListener {
                         PoojaAssistantState.replyText = outcome.prompt
                         PoojaAssistantState.providerInfo = "Phone Commands"
                         withContext(Dispatchers.IO) {
-                            db.chatMessageDao().insertMessage(ChatMessageEntity(role = "assistant", text = outcome.prompt))
+                            conversations.appendMessage(conversationId, "assistant", outcome.prompt, "Phone Commands")
                         }
                         speakAndThen(outcome.prompt, NextAction.LISTEN_CONFIRM)
                     }
                     is CommandOutcome.Reply -> {
-                        finishReply(prefix + outcome.text, "Phone Commands")
+                        finishReply(prefix + outcome.text, "Phone Commands", conversationId = conversationId)
                     }
                     null -> {
                         PoojaAssistantState.online = processor.isOnline()
                         if (!PoojaAssistantState.online) {
-                            val reply = prefix + OfflineResponder.respond(text)
-                            finishReply(reply, "Offline Mode")
+                            val reply = prefix + OfflineResponder.respond(effectivePrompt)
+                            finishReply(reply, "Offline Mode", conversationId = conversationId)
                         } else {
                             updateMode(AssistantMode.THINKING, "सोच रही हूँ...")
                             val historyEntities = withContext(Dispatchers.IO) {
-                                db.chatMessageDao().getAllMessagesOnce()
+                                conversations.messagesOnce(conversationId)
                             }
                             // Exclude the just-inserted current user message from history.
-                            val history = historyEntities.dropLast(1).takeLast(12).map {
+                            val history = historyEntities.dropLast(1).takeLast(30).map {
                                 AiTurn(
                                     role = if (it.role == "user") "user" else "assistant",
                                     text = it.text
@@ -859,25 +871,33 @@ class PoojaAssistantService : Service(), RecognitionListener {
                             } catch (e: Exception) {
                                 ""
                             }
-                            val result = router.sendMessage(text, history, memoryContext)
+                            val result = router.sendMessage(
+                                prompt = effectivePrompt,
+                                history = history,
+                                memoryContext = memoryContext,
+                                providerOverride = providerOverride,
+                                onStage = { stage ->
+                                    if (active && !paused && !destroyed) {
+                                        PoojaAssistantState.statusText = stage
+                                        updateNotification()
+                                    }
+                                }
+                            )
                             result.fold(
                                 onSuccess = { reply ->
                                     val info = buildString {
                                         append(reply.provider.label)
                                         append(" • ")
                                         append(reply.model)
-                                        if (reply.switchedFrom != null) {
-                                            append(" (fallback: ")
-                                            append(reply.switchedFrom.label)
-                                            append(" उपलब्ध नहीं था)")
-                                        }
+                                        if (reply.searchedWeb) append(" • Web Search")
                                     }
-                                    finishReply(prefix + reply.text, info)
+                                    finishReply(prefix + reply.text, info, conversationId = conversationId)
                                 },
                                 onFailure = { error ->
                                     finishReply(
                                         prefix + "माफ़ कीजिए, अभी जवाब नहीं मिल सका: ${error.localizedMessage ?: "AI request विफल रही"}",
-                                        "Error"
+                                        "Error",
+                                        conversationId = conversationId
                                     )
                                 }
                             )
@@ -896,14 +916,16 @@ class PoojaAssistantService : Service(), RecognitionListener {
     private fun finishReply(
         reply: String,
         providerInfo: String,
-        nextOverride: NextAction? = null
+        nextOverride: NextAction? = null,
+        conversationId: Long? = activeVoiceConversationId
     ) {
         PoojaAssistantState.replyText = reply
         PoojaAssistantState.providerInfo = providerInfo
         serviceScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    db.chatMessageDao().insertMessage(ChatMessageEntity(role = "assistant", text = reply))
+                    val cid = conversationId ?: conversations.ensureActiveConversation().id
+                    conversations.appendMessage(cid, "assistant", reply, providerInfo)
                 }
             } catch (e: Exception) {
                 // Chat persistence is best-effort.
@@ -934,8 +956,9 @@ class PoojaAssistantService : Service(), RecognitionListener {
         updateMode(AssistantMode.SPEAKING, "बोल रही हूँ...")
         val token = ++speakingToken
         configureVoice()
+        val speechText = MarkdownParser.toPlainSpeech(text).ifBlank { text }
         mainHandler.post {
-            voice.speak(text) {
+            voice.speak(speechText) {
                 mainHandler.post {
                     if (token == speakingToken && active && !paused && !destroyed) {
                         try { bargeIn.stop() } catch (e: Exception) {}
@@ -992,11 +1015,15 @@ class PoojaAssistantService : Service(), RecognitionListener {
         updateMode(AssistantMode.THINKING, "कर रही हूँ...")
         serviceScope.launch {
             try {
+                val conversationId = withContext(Dispatchers.IO) {
+                    conversations.ensureActiveConversation().id
+                }
+                activeVoiceConversationId = conversationId
                 withContext(Dispatchers.IO) {
-                    db.chatMessageDao().insertMessage(ChatMessageEntity(role = "user", text = "हाँ, Confirm"))
+                    conversations.appendMessage(conversationId, "user", "हाँ, Confirm")
                 }
                 val result = processor.executePending(action)
-                finishReply(result, "Phone Commands")
+                finishReply(result, "Phone Commands", conversationId = conversationId)
             } catch (e: Exception) {
                 finishReply("काम पूरा नहीं हो सका: ${e.localizedMessage ?: "अज्ञात त्रुटि"}", "Error")
             }

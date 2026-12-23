@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,7 +40,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,12 +54,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pooja.ai.assistant.AssistantLauncher
 import com.pooja.ai.assistant.AssistantMode
 import com.pooja.ai.assistant.PoojaAssistantState
+import com.pooja.ai.data.local.ChatMessageEntity
+import com.pooja.ai.data.local.ConversationEntity
 import com.pooja.ai.data.local.MemoryEntity
 import com.pooja.ai.scanner.ScanFilter
 import com.pooja.ai.ui.components.AiCoreOrb
 import com.pooja.ai.ui.components.AiUiState
 import com.pooja.ai.ui.components.AudioWaveform
 import com.pooja.ai.ui.components.GlassCard
+import com.pooja.ai.ui.components.MarkdownText
 import com.pooja.ai.ui.components.PremiumBackground
 import com.pooja.ai.ui.theme.DangerRed
 import com.pooja.ai.ui.theme.NeonGreen
@@ -76,6 +82,10 @@ fun MainScreen(settingsViewModel: SettingsViewModel = viewModel()) {
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("Home", "Scan", "Voice", "Yaadein", "Chat")
+
+    LaunchedEffect(showSettings) {
+        if (!showSettings) chatViewModel.refreshConfig()
+    }
 
     if (showSettings) {
         SettingsScreen(
@@ -1298,110 +1308,631 @@ fun YaadeinScreen(viewModel: MemoryViewModel = viewModel()) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
-    var textInput by remember { mutableStateOf("") }
-    val messages = viewModel.messages.value
-    val isLoading = viewModel.isLoading
+    val state by viewModel.state.collectAsState()
+    var textInput by rememberSaveable { mutableStateOf("") }
+    var showHistory by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<ConversationEntity?>(null) }
+    var deleteTarget by remember { mutableStateOf<ConversationEntity?>(null) }
+    var editTarget by remember { mutableStateOf<ChatMessageEntity?>(null) }
+    val clipboard = LocalClipboardManager.current
+    val listState = rememberLazyListState()
+
+    val attachmentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.attachUri(uri)
+    }
+
+    LaunchedEffect(state.messages.size, state.streamingText?.length, state.isGenerating) {
+        val lastIndex = listState.layoutInfo.totalItemsCount - 1
+        if (lastIndex >= 0) {
+            listState.animateScrollToItem(lastIndex)
+        }
+    }
+
+    val assistantMessageIds = remember(state.messages) {
+        state.messages.filter { it.role != "user" }.map { it.id }
+    }
+    val lastAssistantId = assistantMessageIds.lastOrNull()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(8.dp)
+            .padding(horizontal = 8.dp)
     ) {
+        // ---------------- HEADER ----------------
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "POOJA CHAT",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 1.5.sp
+                )
+                Text(
+                    text = "${state.activeProvider.label} • ${state.personality.title}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = { showHistory = true }) {
+                Icon(
+                    Icons.Default.History,
+                    contentDescription = "Chat History",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+            IconButton(onClick = { viewModel.newChat() }) {
+                Icon(
+                    Icons.Default.AddComment,
+                    contentDescription = "New Chat",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
+        // ---------------- MESSAGES ----------------
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
             contentPadding = PaddingValues(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (messages.isEmpty()) {
+            if (state.messages.isEmpty() && !state.isGenerating) {
                 item {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center
+                            .padding(vertical = 24.dp, horizontal = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            "नमस्ते! मैं पूजा हूँ। आज मैं आपकी क्या सहायता करूँ? यहाँ लिखकर भी बात कर सकते हैं — बातचीत और यादें सेव रहती हैं।",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Icon(
+                            Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(42.dp)
                         )
+                        Text(
+                            text = "नमस्ते! मैं पूजा हूँ। आज आपकी क्या सहायता करूँ?",
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Gemini, DeepSeek या Auto Mode से सवाल पूछें, Image/PDF भेजें, या फोन कमांड दें (जैसे \"टॉर्च ऑन करो\", \"Home Minister को कॉल करो\")।",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        listOf(
+                            "AI कैसे काम करता है, आसान भाषा में बताओ",
+                            "DeepSeek से पूछो कि AI क्या है",
+                            "टॉर्च ऑन करो",
+                            "Home Minister को कॉल करो"
+                        ).forEach { suggestion ->
+                            OutlinedButton(
+                                onClick = { viewModel.sendMessage(suggestion) },
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text(suggestion, fontSize = 11.sp)
+                            }
+                        }
                     }
                 }
             }
-            items(messages) { msg ->
-                Row(
+
+            items(state.messages, key = { it.id }) { msg ->
+                val isUser = msg.role == "user"
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
+                    horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
                 ) {
                     Box(
                         modifier = Modifier
-                            .widthIn(max = 280.dp)
+                            .widthIn(max = 300.dp)
                             .clip(
                                 RoundedCornerShape(
                                     topStart = 16.dp,
                                     topEnd = 16.dp,
-                                    bottomStart = if (msg.isUser) 16.dp else 4.dp,
-                                    bottomEnd = if (msg.isUser) 4.dp else 16.dp
+                                    bottomStart = if (isUser) 16.dp else 4.dp,
+                                    bottomEnd = if (isUser) 4.dp else 16.dp
                                 )
                             )
                             .background(
-                                if (msg.isUser) MaterialTheme.colorScheme.primary
+                                if (isUser) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.surfaceVariant
                             )
                             .padding(12.dp)
                     ) {
+                        if (isUser) {
+                            Text(
+                                text = msg.text,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontSize = 14.sp
+                            )
+                        } else {
+                            MarkdownText(
+                                text = msg.text,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    if (!isUser && msg.providerInfo.isNotBlank()) {
                         Text(
-                            text = msg.text,
-                            color = if (msg.isUser) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurface
+                            text = msg.providerInfo,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 9.sp,
+                            modifier = Modifier.padding(start = 6.dp, top = 2.dp)
                         )
+                    }
+
+                    Row(
+                        modifier = Modifier.padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (isUser) {
+                            IconButton(
+                                onClick = { editTarget = msg },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = "Edit message",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(msg.text))
+                                },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.ContentCopy,
+                                    contentDescription = "Copy message",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(msg.text))
+                                },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.ContentCopy,
+                                    contentDescription = "Copy reply",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            if (msg.id == lastAssistantId && !state.isGenerating) {
+                                IconButton(
+                                    onClick = { viewModel.regenerate() },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Refresh,
+                                        contentDescription = "Regenerate",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
-            if (isLoading) {
+
+            if (state.isGenerating) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .widthIn(max = 300.dp)
+                                .clip(
+                                    RoundedCornerShape(
+                                        topStart = 16.dp,
+                                        topEnd = 16.dp,
+                                        bottomStart = 4.dp,
+                                        bottomEnd = 16.dp
+                                    )
+                                )
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(12.dp)
+                        ) {
+                            val streaming = state.streamingText
+                            if (streaming.isNullOrEmpty()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = state.statusText.ifBlank { "पूजा सोच रही है..." },
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            } else {
+                                MarkdownText(
+                                    text = streaming,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        if (!state.statusText.isBlank()) {
+                            Text(
+                                text = state.statusText,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 9.sp,
+                                modifier = Modifier.padding(start = 6.dp, top = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            state.error?.let { error ->
                 item {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Start
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("पूजा सोच रही है...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = error,
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 11.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { viewModel.clearError() },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Dismiss error",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
         }
 
+        // ---------------- ATTACHMENTS ----------------
+        if (state.pendingAttachments.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                itemsIndexed(state.pendingAttachments) { index, attachment ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = attachment.name,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 150.dp)
+                        )
+                        IconButton(
+                            onClick = { viewModel.removeAttachment(index) },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Remove attachment",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+
+        // ---------------- INPUT ----------------
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.Bottom
         ) {
+            IconButton(
+                onClick = {
+                    try {
+                        attachmentLauncher.launch(arrayOf("image/*", "application/pdf"))
+                    } catch (e: Exception) {
+                        // Picker unavailable; user can still type.
+                    }
+                },
+                enabled = !state.isGenerating
+            ) {
+                Icon(
+                    Icons.Default.AttachFile,
+                    contentDescription = "Attach image or PDF",
+                    tint = if (state.isGenerating) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.primary
+                )
+            }
             OutlinedTextField(
                 value = textInput,
                 onValueChange = { textInput = it },
-                placeholder = { Text("पूजा से कुछ कहें...") },
+                placeholder = {
+                    Text(
+                        if (state.isGenerating) "जवाब आ रहा है..." else "पूजा से कुछ भी पूछें...",
+                        fontSize = 14.sp
+                    )
+                },
                 modifier = Modifier
                     .weight(1f)
                     .padding(end = 8.dp),
-                shape = RoundedCornerShape(24.dp)
+                shape = RoundedCornerShape(24.dp),
+                maxLines = 5
             )
             FloatingActionButton(
                 onClick = {
-                    if (textInput.isNotBlank()) {
+                    if (state.isGenerating) {
+                        viewModel.stopGeneration()
+                    } else if (textInput.isNotBlank()) {
                         viewModel.sendMessage(textInput)
                         textInput = ""
                     }
                 },
-                modifier = Modifier.size(56.dp),
-                containerColor = MaterialTheme.colorScheme.primary
+                modifier = Modifier.size(52.dp),
+                containerColor = if (state.isGenerating) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.primary
             ) {
-                Icon(Icons.Default.Send, contentDescription = "Send", tint = MaterialTheme.colorScheme.onPrimary)
+                Icon(
+                    imageVector = if (state.isGenerating) Icons.Default.Stop else Icons.Default.Send,
+                    contentDescription = if (state.isGenerating) "Stop generating" else "Send",
+                    tint = if (state.isGenerating) MaterialTheme.colorScheme.onError
+                    else MaterialTheme.colorScheme.onPrimary
+                )
             }
         }
+    }
+
+    // ---------------- HISTORY SHEET ----------------
+    if (showHistory) {
+        ModalBottomSheet(
+            onDismissRequest = { showHistory = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Chat History",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            viewModel.newChat()
+                            showHistory = false
+                        }
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("New Chat", fontSize = 12.sp)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = state.searchQuery,
+                    onValueChange = { viewModel.setSearchQuery(it) },
+                    placeholder = { Text("Chats खोजें (title या message)...", fontSize = 12.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                Spacer(Modifier.height(10.dp))
+                val displayed = if (state.searchQuery.isBlank()) state.conversations else state.searchResults
+                if (displayed.isEmpty()) {
+                    Text(
+                        text = if (state.searchQuery.isBlank()) "अभी कोई chat नहीं है।"
+                        else "इस खोज से कोई chat नहीं मिली।",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 16.dp)
+                    )
+                }
+                val dateFormat = remember {
+                    SimpleDateFormat("d MMM, h:mm a", Locale("hi", "IN"))
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 400.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(displayed, key = { it.id }) { conversation ->
+                        val selected = conversation.id == state.activeConversationId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    viewModel.selectConversation(conversation.id)
+                                    showHistory = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = conversation.title,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = dateFormat.format(Date(conversation.updatedAt)),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 10.sp
+                                )
+                            }
+                            IconButton(
+                                onClick = { renameTarget = conversation },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = "Rename",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { deleteTarget = conversation },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Delete",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------- DIALOGS ----------------
+    renameTarget?.let { conversation ->
+        var newTitle by remember(conversation.id) { mutableStateOf(conversation.title) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Chat का नाम बदलें") },
+            text = {
+                OutlinedTextField(
+                    value = newTitle,
+                    onValueChange = { newTitle = it },
+                    singleLine = true,
+                    label = { Text("Title") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.renameConversation(conversation.id, newTitle)
+                        renameTarget = null
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    deleteTarget?.let { conversation ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Chat delete करें?") },
+            text = { Text("\"${conversation.title}\" और उसके सारे messages हमेशा के लिए हट जाएँगे।") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteConversation(conversation.id)
+                        deleteTarget = null
+                    }
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    editTarget?.let { message ->
+        var editedText by remember(message.id) { mutableStateOf(message.text) }
+        AlertDialog(
+            onDismissRequest = { editTarget = null },
+            title = { Text("Message edit करें") },
+            text = {
+                OutlinedTextField(
+                    value = editedText,
+                    onValueChange = { editedText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 6
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = message
+                        editTarget = null
+                        viewModel.editAndResend(target.id, editedText)
+                    }
+                ) { Text("Save & Resend") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editTarget = null }) { Text("Cancel") }
+            }
+        )
     }
 }

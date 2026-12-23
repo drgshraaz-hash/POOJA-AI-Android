@@ -28,6 +28,8 @@ import com.pooja.ai.data.local.NoteEntity
 import com.pooja.ai.data.local.PoojaDatabase
 import com.pooja.ai.data.local.ReminderDao
 import com.pooja.ai.data.local.ReminderEntity
+import com.pooja.ai.data.repository.ConversationRepository
+import com.pooja.ai.data.settings.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -361,7 +363,9 @@ class PhoneCommandProcessor(private val context: Context) {
                 "सारे नोट्स साफ हो गए।"
             }
             is PendingAction.ClearChat -> {
-                withContext(Dispatchers.IO) { chatDao.clearAllMessages() }
+                withContext(Dispatchers.IO) {
+                    ConversationRepository(db, SettingsRepository(context)).clearAll()
+                }
                 "चैट इतिहास साफ हो गया।"
             }
         }

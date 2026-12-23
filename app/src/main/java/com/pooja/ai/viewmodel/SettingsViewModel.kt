@@ -77,6 +77,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     var offlineSpeechPreferred by mutableStateOf(repository.isOfflineSpeechPreferred())
         private set
 
+    var webSearchEnabled by mutableStateOf(repository.isWebSearchEnabled())
+        private set
+
     var networkOnline by mutableStateOf(checkOnline())
         private set
 
@@ -132,6 +135,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         if (activeProvider == provider) return
         activeProvider = provider
         repository.setProvider(provider)
+    }
+
+    fun isProviderConfigured(provider: AiProvider): Boolean {
+        if (!provider.isRealProvider) return false
+        val state = providerStates[provider] ?: return false
+        return state.apiKey.isNotBlank() && state.model.isNotBlank()
     }
 
     fun saveApiKey(provider: AiProvider) {
@@ -278,15 +287,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun fetchGeminiModels() {
-        val provider = AiProvider.GEMINI
+    fun fetchGeminiModels() = fetchModels(AiProvider.GEMINI)
+
+    fun fetchModels(provider: AiProvider) {
+        if (provider == AiProvider.AUTO) return
         val state = stateFor(provider)
         val key = state.apiKey.trim()
         if (key.isBlank()) {
             updateProviderState(provider) {
                 it.copy(
                     connectionStatus = ConnectionStatus.ERROR,
-                    statusMessage = "Models लाने के लिए पहले Gemini API Key डालें।"
+                    statusMessage = "Models लाने के लिए पहले ${provider.label} API Key डालें।"
                 )
             }
             return
@@ -294,7 +305,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         if (state.isFetchingModels) return
         updateProviderState(provider) { it.copy(isFetchingModels = true) }
         viewModelScope.launch {
-            val result = aiRepository.fetchGeminiModels(key)
+            val result = aiRepository.fetchModels(
+                provider = provider,
+                apiKey = key,
+                customBaseUrl = state.customBaseUrl.trim()
+            )
             result.fold(
                 onSuccess = { models ->
                     updateProviderState(provider) { current ->
@@ -303,7 +318,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                             availableModels = models,
                             isFetchingModels = false,
                             statusMessage = if (currentInList) {
-                                "उपलब्ध Gemini Models लोड हो गए (${models.size})।"
+                                "उपलब्ध ${provider.label} Models लोड हो गए (${models.size})।"
                             } else {
                                 "Models लोड हुए, लेकिन '${current.model}' उपलब्ध सूची में नहीं है। कृपया Model चुनें।"
                             }
@@ -315,12 +330,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         it.copy(
                             isFetchingModels = false,
                             connectionStatus = ConnectionStatus.ERROR,
-                            statusMessage = error.localizedMessage ?: "Gemini Models लोड नहीं हो सके।"
+                            statusMessage = error.localizedMessage ?: "${provider.label} Models लोड नहीं हो सके।"
                         )
                     }
                 }
             )
         }
+    }
+
+    fun updateWebSearchEnabled(enabled: Boolean) {
+        webSearchEnabled = enabled
+        repository.setWebSearchEnabled(enabled)
     }
 
     fun updatePersonality(value: Personality) {

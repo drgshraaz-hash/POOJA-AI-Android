@@ -1,7 +1,5 @@
 package com.pooja.ai.data.repository
 
-import com.pooja.ai.data.local.ChatMessageDao
-import com.pooja.ai.data.local.ChatMessageEntity
 import com.pooja.ai.data.local.MemoryDao
 import com.pooja.ai.data.local.MemoryEntity
 import kotlinx.coroutines.flow.Flow
@@ -34,19 +32,5 @@ class MemoryRepository(private val memoryDao: MemoryDao) {
 
     suspend fun clearAllMemories() {
         memoryDao.clearAllMemories()
-    }
-}
-
-class ChatHistoryRepository(private val chatDao: ChatMessageDao) {
-    val allMessages: Flow<List<ChatMessageEntity>> = chatDao.getAllMessages()
-
-    suspend fun getAllOnce(): List<ChatMessageEntity> = chatDao.getAllMessagesOnce()
-
-    suspend fun save(role: String, text: String) {
-        chatDao.insertMessage(ChatMessageEntity(role = role, text = text))
-    }
-
-    suspend fun clearAll() {
-        chatDao.clearAllMessages()
     }
 }
