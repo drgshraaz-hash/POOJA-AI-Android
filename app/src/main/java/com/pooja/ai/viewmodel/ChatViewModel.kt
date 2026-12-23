@@ -120,11 +120,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun ensureActiveConversationId(): Long {
-        activeConversationId?.let { return it }
         val conversation = withContext(Dispatchers.IO) {
             conversationsRepository.ensureActiveConversation()
         }
-        openConversation(conversation.id)
+        if (activeConversationId != conversation.id) {
+            openConversation(conversation.id)
+        }
         return conversation.id
     }
 
@@ -330,7 +331,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (providerOverride == null) {
                     val outcome = withContext(Dispatchers.IO) {
                         try {
-                            processor.handle(prompt)
+                            processor.handle(effectivePrompt)
                         } catch (e: Exception) {
                             null
                         }
