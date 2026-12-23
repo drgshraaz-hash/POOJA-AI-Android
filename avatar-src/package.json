@@ -1,0 +1,16 @@
+{
+  "name": "pooja-avatar-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Offline Three.js 3D avatar renderer bundled into POOJA AI Android assets",
+  "scripts": {
+    "build": "bun build src/main.js --outfile ../app/src/main/assets/avatar/avatar.js --format=iife --minify --target=browser",
+    "test:unit": "bun run test/lipsync.test.mjs",
+    "test": "bun run build && bun run test/lipsync.test.mjs && bun run test/bundle.smoke.mjs",
+    "check": "bun run test"
+  },
+  "dependencies": {
+    "three": "0.160.0"
+  }
+}
