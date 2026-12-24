@@ -22,7 +22,7 @@ data class ProviderDirectiveResult(
 object RequestRouter {
 
     private val WAKE_PREFIX = Regex(
-        "^\\s*(?:(?:hey|ok|okay|hello|hi)\\s+|(?:सुनो|अरे|हे)\\s+)?(?:pooja|puja|पूजा)\\s*[,!:।\\-–—]*\\s*",
+        "^\\s*(?:(?:hey|ok|okay|hello|hi)\\s+|(?:सुनो|अरे|हे)\\s+)?(?:pooja|puja|पूजा|dream|ड्रीम)(?:\\s+ai)?\\s*[,!:।\\-–—]*\\s*",
         RegexOption.IGNORE_CASE
     )
 

@@ -3,6 +3,7 @@ package com.pooja.ai.data.repository
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.pooja.ai.data.attachment.AttachmentRules
 import com.pooja.ai.data.settings.AiProvider
 import com.pooja.ai.data.settings.ApiConfig
 import com.pooja.ai.data.settings.Personality
@@ -117,6 +118,56 @@ object AiStreamParser {
             AiProvider.GEMINI -> parseGeminiText(trimmed)
             else -> parseOpenAiText(trimmed, delta = false)
         }
+    }
+}
+
+/** Pure payload helpers kept separate so unit tests can inspect the exact request JSON. */
+object AiPayloadBuilder {
+    fun buildGeminiContents(
+        history: List<AiTurn>,
+        attachments: List<AiAttachment>,
+        prompt: String
+    ): JsonArray = JsonArray().apply {
+        history.forEach { turn ->
+            if (turn.text.isBlank()) return@forEach
+            add(JsonObject().apply {
+                addProperty("role", if (turn.role == "user") "user" else "model")
+                add("parts", JsonArray().apply {
+                    add(JsonObject().apply { addProperty("text", turn.text) })
+                })
+            })
+        }
+        add(JsonObject().apply {
+            addProperty("role", "user")
+            add("parts", JsonArray().apply {
+                attachments.forEach { attachment ->
+                    add(JsonObject().apply {
+                        add("inlineData", JsonObject().apply {
+                            addProperty("mimeType", attachment.mimeType)
+                            addProperty("data", attachment.base64)
+                        })
+                    })
+                }
+                add(JsonObject().apply { addProperty("text", prompt) })
+            })
+        })
+    }
+
+    fun validateAttachments(attachments: List<AiAttachment>): String? {
+        if (attachments.size > AttachmentRules.MAX_ATTACHMENTS) {
+            return "एक संदेश में अधिकतम ${AttachmentRules.MAX_ATTACHMENTS} attachments भेजे जा सकते हैं।"
+        }
+        for (attachment in attachments) {
+            val mime = AttachmentRules.normalizeMime(attachment.mimeType)
+                ?: return "Attachment का MIME प्रकार गायब है। दोबारा attach करें।"
+            if (!AttachmentRules.isSupportedMime(mime)) {
+                return "सिर्फ Image या PDF फ़ाइल भेजी जा सकती है।"
+            }
+            if (attachment.base64.isBlank()) {
+                return "Attachment डेटा खाली है। दोबारा attach करें।"
+            }
+        }
+        return null
     }
 }
 
@@ -313,31 +364,7 @@ class AiRepository {
                     add(JsonObject().apply { addProperty("text", systemPrompt) })
                 })
             })
-            add("contents", JsonArray().apply {
-                history.forEach { turn ->
-                    if (turn.text.isBlank()) return@forEach
-                    add(JsonObject().apply {
-                        addProperty("role", if (turn.role == "user") "user" else "model")
-                        add("parts", JsonArray().apply {
-                            add(JsonObject().apply { addProperty("text", turn.text) })
-                        })
-                    })
-                }
-                add(JsonObject().apply {
-                    addProperty("role", "user")
-                    add("parts", JsonArray().apply {
-                        attachments.forEach { attachment ->
-                            add(JsonObject().apply {
-                                add("inlineData", JsonObject().apply {
-                                    addProperty("mimeType", attachment.mimeType)
-                                    addProperty("data", attachment.base64)
-                                })
-                            })
-                        }
-                        add(JsonObject().apply { addProperty("text", prompt) })
-                    })
-                })
-            })
+            add("contents", AiPayloadBuilder.buildGeminiContents(history, attachments, prompt))
             add("generationConfig", JsonObject().apply { addProperty("temperature", 0.85) })
         }
         val builder = Request.Builder()
@@ -645,9 +672,12 @@ class AiRepository {
                 return "Base URL http:// या https:// से शुरू होना चाहिए।"
             }
         }
-        if (attachments.isNotEmpty() && config.provider != AiProvider.GEMINI) {
-            return "चुना गया Provider (${config.provider.label}) Image/PDF input support नहीं करता। " +
-                "कृपया Gemini चुनें या attachment हटाएँ।"
+        if (attachments.isNotEmpty()) {
+            if (config.provider != AiProvider.GEMINI) {
+                return "चुना गया Provider (${config.provider.label}) Image/PDF input support नहीं करता। " +
+                    "कृपया Gemini चुनें या attachment हटाएँ।"
+            }
+            AiPayloadBuilder.validateAttachments(attachments)?.let { return it }
         }
         return null
     }

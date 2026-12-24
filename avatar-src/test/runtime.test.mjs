@@ -207,8 +207,33 @@ function createContext({
   info = JSON.parse(api.debugInfo());
   assert(info.speechActive === true && info.speechSession === 5,
     'stale session stop event ignored');
-  api.setSpeech({ active: false, session: 5, seq: 7 });
-  assert(JSON.parse(api.debugInfo()).speechActive === false, 'matching-session stop closes speech');
+  // Real PCM amplitude path: measured RMS updates flow into avatar speech state.
+  api.setSpeech({
+    active: true, session: 5, seq: 8, text: 'नया जवाब', rate: 1.0, rangeStart: 0,
+    audioMode: 'pcm-amplitude', amplitude: 0.25, amplitudeSeq: 1,
+  });
+  info = JSON.parse(api.debugInfo());
+  assert(info.speechRealAudio === true && info.speechAudioMode === 'pcm-amplitude' &&
+    Math.abs(info.speechAmplitude - 0.25) < 1e-4 && info.speechEnvelope > 0.3,
+  'PCM amplitude snapshot applied to active speech (amp=' + info.speechAmplitude + ', env=' + info.speechEnvelope + ')');
+  api.setSpeech({
+    active: true, session: 5, seq: 9, text: 'नया जवाब', rate: 1.0, rangeStart: 0,
+    audioMode: 'pcm-amplitude', amplitude: 0, amplitudeSeq: 2,
+  });
+  info = JSON.parse(api.debugInfo());
+  assert(Math.abs(info.speechAmplitude) < 1e-6 && info.speechEnvelope === 0,
+    'measured PCM silence closes avatar mouth envelope');
+  api.setSpeech({
+    active: true, session: 5, seq: 10, text: 'नया जवाब', rate: 1.0, rangeStart: 0,
+    audioMode: 'pcm-amplitude', amplitude: 0.5, amplitudeSeq: 2,
+  });
+  info = JSON.parse(api.debugInfo());
+  assert(Math.abs(info.speechAmplitude) < 1e-6,
+    'duplicate amplitudeSeq does not overwrite newer amplitude snapshot');
+  api.setSpeech({ active: false, session: 5, seq: 11 });
+  info = JSON.parse(api.debugInfo());
+  assert(info.speechActive === false && info.speechRealAudio === false && info.speechAmplitude === 0,
+    'matching-session stop clears real-audio state');
 
   api.setPaused(true);
   assert(JSON.parse(api.debugInfo()).paused === true, 'setPaused(true) pauses renderer');

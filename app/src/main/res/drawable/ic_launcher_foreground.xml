@@ -1,9 +1,37 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Stylized D in the adaptive-icon safe zone -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M32,32h44v44h-44z"/>
+        android:fillType="evenOdd"
+        android:pathData="M32,33H53C66,33 74.5,42 74.5,54C74.5,66 66,75 53,75H32V33ZM42.5,43.5V64.5H53C60,64.5 64,60 64,54C64,48 60,43.5 53,43.5H42.5Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="32"
+                android:startY="33"
+                android:endX="74.5"
+                android:endY="75"
+                android:startColor="#FFFFFF"
+                android:centerColor="#EFE6FF"
+                android:endColor="#C4B5FD" />
+        </aapt:attr>
+    </path>
+    <!-- Brighter inner highlight stroke along the bowl -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#66FFFFFF"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round"
+        android:pathData="M43,44.5H53C59.5,44.5 63,48.5 63,54" />
+    <!-- Dream sparkle (four-point star) -->
+    <path
+        android:fillColor="#FFE4FB"
+        android:pathData="M74,26C75.3,32.2 77.3,34.2 83.5,35.5C77.3,36.8 75.3,38.8 74,45C72.7,38.8 70.7,36.8 64.5,35.5C70.7,34.2 72.7,32.2 74,26Z" />
+    <path
+        android:fillColor="#8CF6FF"
+        android:pathData="M34,78C34.7,81.2 35.8,82.3 39,83C35.8,83.7 34.7,84.8 34,88C33.3,84.8 32.2,83.7 29,83C32.2,82.3 33.3,81.2 34,78Z" />
 </vector>

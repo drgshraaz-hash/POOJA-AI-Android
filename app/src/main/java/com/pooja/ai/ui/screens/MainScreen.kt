@@ -5,11 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,6 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -55,8 +58,10 @@ import com.pooja.ai.assistant.AssistantLauncher
 import com.pooja.ai.assistant.AssistantMode
 import com.pooja.ai.assistant.PoojaAssistantState
 import com.pooja.ai.data.local.ChatMessageEntity
+import com.pooja.ai.data.attachment.AttachmentRules
 import com.pooja.ai.data.local.ConversationEntity
 import com.pooja.ai.data.local.MemoryEntity
+import com.pooja.ai.data.repository.AiAttachment
 import com.pooja.ai.scanner.ScanFilter
 import com.pooja.ai.ui.components.AiCoreOrb
 import com.pooja.ai.ui.components.AiUiState
@@ -111,7 +116,7 @@ fun MainScreen(settingsViewModel: SettingsViewModel = viewModel()) {
                 ) {
                     Column {
                         Text(
-                            text = "POOJA AI",
+                            text = "DREAM AI",
                             color = MaterialTheme.colorScheme.onBackground,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -261,6 +266,42 @@ private fun StatusPill(
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1
+        )
+    }
+}
+
+/** Premium subtle studio credit shared by the voice and avatar screens. */
+@Composable
+private fun DreamStudioFooter(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .width(44.dp)
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = "Tannu & Tanvi Lights Studio",
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 1.4.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 8.dp)
         )
     }
 }
@@ -429,7 +470,7 @@ private fun VoiceAssistantScreen(compact: Boolean, settingsViewModel: SettingsVi
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "POOJA CORE • ${state.mode.name}",
+                text = "DREAM CORE • ${state.mode.name}",
                 color = MaterialTheme.colorScheme.primary,
                 fontSize = 10.sp,
                 letterSpacing = 1.4.sp,
@@ -470,7 +511,7 @@ private fun VoiceAssistantScreen(compact: Boolean, settingsViewModel: SettingsVi
         Spacer(modifier = Modifier.height(2.dp))
 
         Text(
-            text = state.statusText,
+            text = state.statusForUi(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 13.sp,
             textAlign = TextAlign.Center,
@@ -484,7 +525,7 @@ private fun VoiceAssistantScreen(compact: Boolean, settingsViewModel: SettingsVi
                 state.pendingPrompt != null -> "स्क्रीन पर Confirm या Cancel दबाइए, या 'हाँ'/'नहीं' बोलिए।"
                 !state.serviceActive -> "Wake Word और Hands-free के लिए नीचे 'बोलिए' दबाएँ।"
                 state.isPaused -> "Listening Paused — माइक बंद है। Resume दबाकर फिर चालू करें।"
-                state.mode == AssistantMode.WAKE_WORD -> "बस कहिए \"Hey POOJA\" या \"सुनो पूजा\" — फिर सीधे बोलिए।"
+                state.mode == AssistantMode.WAKE_WORD -> "बस कहिए \"Hey DREAM\" या \"सुनो ड्रीम\" — फिर सीधे बोलिए।"
                 state.mode == AssistantMode.LISTENING -> "बोलिए — आपकी बात अपने-आप समझ लूँगी।"
                 state.mode == AssistantMode.SPEAKING -> "बीच में बोलकर मुझे रोक सकते हैं (Barge-in, डिवाइस पर निर्भर)।"
                 state.mode == AssistantMode.THINKING || state.mode == AssistantMode.UNDERSTANDING -> "एक पल... जवाब तैयार कर रही हूँ।"
@@ -513,7 +554,7 @@ private fun VoiceAssistantScreen(compact: Boolean, settingsViewModel: SettingsVi
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "पूजा",
+                    text = "DREAM AI",
                     color = MaterialTheme.colorScheme.primary,
                     fontSize = 12.sp,
                     letterSpacing = 1.5.sp,
@@ -749,15 +790,9 @@ private fun VoiceAssistantScreen(compact: Boolean, settingsViewModel: SettingsVi
             }
         }
 
+        Spacer(modifier = Modifier.height(6.dp))
+        DreamStudioFooter()
         Spacer(modifier = Modifier.height(10.dp))
-        Text(
-            text = "मैं एक AI साथी हूँ, असली इंसान नहीं। हर जवाब और कार्रवाई की ज़िम्मेदारी जाँच-परखकर लें।",
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-            fontSize = 9.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 8.dp)
-        )
-        Spacer(modifier = Modifier.height(14.dp))
     }
 }
 
@@ -1200,7 +1235,7 @@ fun YaadeinScreen(viewModel: MemoryViewModel = viewModel()) {
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            "बोलकर या लिखकर कहिए 'याद रखो कि ...' — पूजा इसे सहेज लेगी और बातचीत में याद रखेगी।",
+            "बोलकर या लिखकर कहिए 'याद रखो कि ...' — DREAM AI इसे सहेज लेगा और बातचीत में याद रखेगा।",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 11.sp
         )
@@ -1238,7 +1273,7 @@ fun YaadeinScreen(viewModel: MemoryViewModel = viewModel()) {
                 OutlinedTextField(
                     value = contentInput,
                     onValueChange = { contentInput = it },
-                    placeholder = { Text("विवरण जो पूजा को याद रखना चाहिए...") },
+                    placeholder = { Text("विवरण जो DREAM AI को याद रखना चाहिए...") },
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1326,15 +1361,112 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
     var deleteTarget by remember { mutableStateOf<ConversationEntity?>(null) }
     var editTarget by remember { mutableStateOf<ChatMessageEntity?>(null) }
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val listState = rememberLazyListState()
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var replaceAttachmentIndex by remember { mutableStateOf<Int?>(null) }
 
-    val attachmentLauncher = rememberLauncherForActivityResult(
+    // Multi-select gallery / files picker (images + PDF; provider policy still blocks non-Gemini/Auto).
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.attachUris(uris)
+    }
+    val replaceLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) viewModel.attachUri(uri)
+        val index = replaceAttachmentIndex
+        replaceAttachmentIndex = null
+        if (uri != null && index != null) viewModel.replaceAttachment(index, uri)
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null) {
+            viewModel.attachUri(uri)
+        }
+    }
+    fun createCameraUri(): Uri? = try {
+        val dir = File(context.cacheDir, "chat_camera").apply { mkdirs() }
+        val file = File(dir, "dream_photo_${System.currentTimeMillis()}.jpg")
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    } catch (e: Exception) {
+        null
+    }
+    fun launchCameraCapture() {
+        val uri = createCameraUri()
+        if (uri == null) {
+            viewModel.reportError("Camera के लिए temp file नहीं बन सकी। Gallery से image चुनें।")
+            return
+        }
+        pendingCameraUri = uri
+        try {
+            cameraLauncher.launch(uri)
+        } catch (e: Exception) {
+            pendingCameraUri = null
+            viewModel.reportError("Camera app उपलब्ध नहीं है या खुल नहीं सका। Gallery से image चुनें।")
+        }
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            viewModel.reportError("Camera permission नहीं मिली — आप Gallery से image चुन सकते हैं।")
+        }
     }
 
-    LaunchedEffect(state.messages.size, state.streamingText?.length, state.isGenerating) {
+    fun attachmentsAllowedOrExplain(): Boolean {
+        val error = AttachmentRules.providerAttachmentError(state.activeProvider)
+        if (error != null) {
+            viewModel.reportError(error)
+            return false
+        }
+        return true
+    }
+    fun launchGalleryPicker() {
+        if (!attachmentsAllowedOrExplain()) return
+        try {
+            galleryLauncher.launch(arrayOf("image/*", "application/pdf"))
+        } catch (e: Exception) {
+            viewModel.reportError("Gallery/Files picker उपलब्ध नहीं है। दोबारा कोशिश करें।")
+        }
+    }
+    fun launchCameraPicker() {
+        if (!attachmentsAllowedOrExplain()) return
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            launchCameraCapture()
+        } else {
+            try {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            } catch (e: Exception) {
+                viewModel.reportError("Camera permission request नहीं दिख सकी। Gallery से image चुनें।")
+            }
+        }
+    }
+    fun launchReplacePicker(index: Int) {
+        if (!attachmentsAllowedOrExplain()) return
+        replaceAttachmentIndex = index
+        try {
+            replaceLauncher.launch(arrayOf("image/*", "application/pdf"))
+        } catch (e: Exception) {
+            replaceAttachmentIndex = null
+            viewModel.reportError("File picker उपलब्ध नहीं है। पुरानी attachment बनी रहेगी।")
+        }
+    }
+
+    LaunchedEffect(
+        state.messages.size,
+        state.streamingText?.length,
+        state.isGenerating,
+        state.isSending,
+        state.isProcessingAttachment
+    ) {
         val lastIndex = listState.layoutInfo.totalItemsCount - 1
         if (lastIndex >= 0) {
             listState.animateScrollToItem(lastIndex)
@@ -1360,7 +1492,7 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "POOJA CHAT",
+                    text = "DREAM CHAT",
                     color = MaterialTheme.colorScheme.onBackground,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -1415,7 +1547,7 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
                             modifier = Modifier.size(42.dp)
                         )
                         Text(
-                            text = "नमस्ते! मैं पूजा हूँ। आज आपकी क्या सहायता करूँ?",
+                            text = "नमस्ते! मैं DREAM AI हूँ। आज आपकी क्या सहायता करूँ?",
                             color = MaterialTheme.colorScheme.onBackground,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
@@ -1582,7 +1714,7 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = state.statusText.ifBlank { "पूजा सोच रही है..." },
+                                        text = state.statusText.ifBlank { "DREAM AI सोच रहा है..." },
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         fontSize = 12.sp
                                     )
@@ -1638,43 +1770,59 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
             }
         }
 
-        // ---------------- ATTACHMENTS ----------------
+        // ---------------- ATTACHMENT PROGRESS / PREVIEWS ----------------
+        if (state.isProcessingAttachment || state.isSending) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (state.isProcessingAttachment) {
+                        state.attachmentStatus.ifBlank { "Attachment तैयार हो रहा है..." }
+                    } else {
+                        state.statusText.ifBlank { "संदेश भेजा जा रहा है..." }
+                    },
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         if (state.pendingAttachments.isNotEmpty()) {
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(state.pendingAttachments) { index, attachment ->
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = attachment.name,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 150.dp)
-                        )
-                        IconButton(
-                            onClick = { viewModel.removeAttachment(index) },
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Close,
-                                contentDescription = "Remove attachment",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
+                    AttachmentPreviewCard(
+                        attachment = attachment,
+                        enabled = !state.isBusy,
+                        onReplace = { launchReplacePicker(index) },
+                        onRemove = { viewModel.removeAttachment(index) }
+                    )
                 }
+            }
+            if (!state.attachmentsSupported) {
+                Text(
+                    text = "Image/PDF केवल Gemini (या Auto Mode) के साथ भेजी जा सकती हैं।",
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                )
             }
             Spacer(Modifier.height(4.dp))
         }
@@ -1683,23 +1831,30 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 6.dp),
+                .padding(vertical = 4.dp),
             verticalAlignment = Alignment.Bottom
         ) {
             IconButton(
-                onClick = {
-                    try {
-                        attachmentLauncher.launch(arrayOf("image/*", "application/pdf"))
-                    } catch (e: Exception) {
-                        // Picker unavailable; user can still type.
-                    }
-                },
-                enabled = !state.isGenerating
+                onClick = { launchGalleryPicker() },
+                enabled = !state.isBusy,
+                modifier = Modifier.size(40.dp)
             ) {
                 Icon(
                     Icons.Default.AttachFile,
-                    contentDescription = "Attach image or PDF",
-                    tint = if (state.isGenerating) MaterialTheme.colorScheme.onSurfaceVariant
+                    contentDescription = "Attach images or PDF",
+                    tint = if (state.isBusy) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.primary
+                )
+            }
+            IconButton(
+                onClick = { launchCameraPicker() },
+                enabled = !state.isBusy,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    Icons.Default.PhotoCamera,
+                    contentDescription = "Camera से photo जोड़ें",
+                    tint = if (state.isBusy) MaterialTheme.colorScheme.onSurfaceVariant
                     else MaterialTheme.colorScheme.primary
                 )
             }
@@ -1708,13 +1863,18 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
                 onValueChange = { textInput = it },
                 placeholder = {
                     Text(
-                        if (state.isGenerating) "जवाब आ रहा है..." else "पूजा से कुछ भी पूछें...",
-                        fontSize = 14.sp
+                        when {
+                            state.isGenerating -> "जवाब आ रहा है..."
+                            state.isProcessingAttachment -> "Attachment तैयार हो रहा है..."
+                            state.isSending -> "भेजा जा रहा है..."
+                            else -> "DREAM AI से कुछ भी पूछें..."
+                        },
+                        fontSize = 13.sp
                     )
                 },
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 8.dp),
+                    .padding(end = 6.dp),
                 shape = RoundedCornerShape(24.dp),
                 maxLines = 5
             )
@@ -1722,21 +1882,35 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
                 onClick = {
                     if (state.isGenerating) {
                         viewModel.stopGeneration()
-                    } else if (textInput.isNotBlank()) {
-                        viewModel.sendMessage(textInput)
-                        textInput = ""
+                    } else if (!state.isBusy) {
+                        val hasAttachments = state.pendingAttachments.isNotEmpty()
+                        if (textInput.isNotBlank() || hasAttachments) {
+                            val sent = viewModel.sendMessage(textInput)
+                            if (sent) textInput = ""
+                        }
                     }
                 },
-                modifier = Modifier.size(52.dp),
+                modifier = Modifier.size(50.dp),
                 containerColor = if (state.isGenerating) MaterialTheme.colorScheme.error
                 else MaterialTheme.colorScheme.primary
             ) {
-                Icon(
-                    imageVector = if (state.isGenerating) Icons.Default.Stop else Icons.Default.Send,
-                    contentDescription = if (state.isGenerating) "Stop generating" else "Send",
-                    tint = if (state.isGenerating) MaterialTheme.colorScheme.onError
-                    else MaterialTheme.colorScheme.onPrimary
-                )
+                when {
+                    state.isGenerating -> Icon(
+                        imageVector = Icons.Default.Stop,
+                        contentDescription = "Stop generating",
+                        tint = MaterialTheme.colorScheme.onError
+                    )
+                    state.isSending || state.isProcessingAttachment -> CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Default.Send,
+                        contentDescription = "Send",
+                        tint = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
             }
         }
     }
@@ -1917,7 +2091,9 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
     }
 
     editTarget?.let { message ->
-        var editedText by remember(message.id) { mutableStateOf(message.text) }
+        var editedText by remember(message.id) {
+            mutableStateOf(AttachmentRules.userPromptFromStored(message.text))
+        }
         AlertDialog(
             onDismissRequest = { editTarget = null },
             title = { Text("Message edit करें") },
@@ -1942,5 +2118,100 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
                 TextButton(onClick = { editTarget = null }) { Text("Cancel") }
             }
         )
+    }
+}
+
+/** Compact thumbnail/chip preview for a pending image/PDF attachment with replace + remove. */
+@Composable
+private fun AttachmentPreviewCard(
+    attachment: AiAttachment,
+    enabled: Boolean,
+    onReplace: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val thumbnail = remember(attachment.base64, attachment.mimeType) {
+        if (!AttachmentRules.isImage(attachment.mimeType)) {
+            null
+        } else {
+            try {
+                val bytes = Base64.decode(attachment.base64, Base64.DEFAULT)
+                val options = BitmapFactory.Options().apply { inSampleSize = 4 }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
+    Column(
+        modifier = Modifier
+            .width(96.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                RoundedCornerShape(14.dp)
+            )
+            .padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(62.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (thumbnail != null) {
+                Image(
+                    bitmap = thumbnail,
+                    contentDescription = attachment.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    Icons.Default.Description,
+                    contentDescription = "PDF attachment",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = attachment.name,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 9.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            TextButton(
+                onClick = onReplace,
+                enabled = enabled,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                modifier = Modifier.height(24.dp)
+            ) {
+                Text("बदलें", fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+            }
+            IconButton(
+                onClick = onRemove,
+                enabled = enabled,
+                modifier = Modifier.size(24.dp)
+            ) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Remove attachment",
+                    tint = if (enabled) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
     }
 }

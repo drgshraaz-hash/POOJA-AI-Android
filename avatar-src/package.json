@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Offline Three.js 3D avatar renderer bundled into POOJA AI Android assets",
+  "description": "Offline Three.js 3D avatar renderer bundled into DREAM AI Android assets",
   "scripts": {
     "build": "bun build src/main.js --outfile ../app/src/main/assets/avatar/avatar.js --format=iife --minify --target=browser",
     "test:unit": "bun run test/lipsync.test.mjs && bun run test/procedural.test.mjs && bun run test/quality.test.mjs && bun run test/rig.test.mjs",

@@ -2,9 +2,6 @@ package com.pooja.ai.viewmodel
 
 import android.app.Application
 import android.net.Uri
-import android.provider.OpenableColumns
-import android.util.Base64
-import android.webkit.MimeTypeMap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pooja.ai.assistant.CommandOutcome
@@ -13,6 +10,8 @@ import com.pooja.ai.assistant.OfflineResponder
 import com.pooja.ai.assistant.PendingAction
 import com.pooja.ai.assistant.PhoneCommandProcessor
 import com.pooja.ai.assistant.RequestRouter
+import com.pooja.ai.data.attachment.AttachmentProcessor
+import com.pooja.ai.data.attachment.AttachmentRules
 import com.pooja.ai.data.local.ChatMessageEntity
 import com.pooja.ai.data.local.ConversationEntity
 import com.pooja.ai.data.local.PoojaDatabase
@@ -41,6 +40,9 @@ data class ChatUiState(
     val activeConversationId: Long? = null,
     val messages: List<ChatMessageEntity> = emptyList(),
     val isGenerating: Boolean = false,
+    val isSending: Boolean = false,
+    val isProcessingAttachment: Boolean = false,
+    val attachmentStatus: String = "",
     val streamingText: String? = null,
     val statusText: String = "",
     val error: String? = null,
@@ -49,7 +51,13 @@ data class ChatUiState(
     val searchResults: List<ConversationEntity> = emptyList(),
     val activeProvider: AiProvider = AiProvider.GEMINI,
     val personality: Personality = Personality.SWEET_CARING
-)
+) {
+    val attachmentsSupported: Boolean
+        get() = AttachmentRules.supportsAttachments(activeProvider)
+
+    val isBusy: Boolean
+        get() = isGenerating || isSending || isProcessingAttachment
+}
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -71,8 +79,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var generateJob: Job? = null
     private var messagesJob: Job? = null
     private var searchJob: Job? = null
+    private var attachmentJob: Job? = null
     private var activeConversationId: Long? = null
     private var activeGeneration = 0
+    /** In-memory attachments for recent user messages so Regenerate/Edit never silently drops images. */
+    private val lastSubmittedAttachments = LinkedHashMap<Long, List<AiAttachment>>()
 
     init {
         viewModelScope.launch {
@@ -99,12 +110,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun openConversation(id: Long) {
         activeConversationId = id
+        attachmentJob?.cancel()
+        attachmentJob = null
         _state.update {
             it.copy(
                 activeConversationId = id,
                 messages = emptyList(),
                 error = null,
                 pendingAttachments = emptyList(),
+                isProcessingAttachment = false,
+                attachmentStatus = "",
                 streamingText = null,
                 statusText = ""
             )
@@ -211,7 +226,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun clearHistory() {
         pendingAction = null
         if (_state.value.isGenerating) stopGeneration()
-        _state.update { it.copy(error = null, pendingAttachments = emptyList(), searchQuery = "", searchResults = emptyList()) }
+        attachmentJob?.cancel()
+        attachmentJob = null
+        lastSubmittedAttachments.clear()
+        _state.update {
+            it.copy(
+                error = null,
+                pendingAttachments = emptyList(),
+                isProcessingAttachment = false,
+                attachmentStatus = "",
+                searchQuery = "",
+                searchResults = emptyList()
+            )
+        }
         viewModelScope.launch {
             withContext(Dispatchers.IO) { conversationsRepository.clearAll() }
             val conversation = withContext(Dispatchers.IO) {
@@ -225,16 +252,132 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(error = null) }
     }
 
-    fun attachUri(uri: Uri) {
-        viewModelScope.launch {
+    fun reportError(message: String) {
+        _state.update { it.copy(error = message) }
+    }
+
+    private fun geminiAttachmentConfigError(): String? {
+        val key = settingsRepository.getApiKey(AiProvider.GEMINI).trim()
+        val model = settingsRepository.getModel(AiProvider.GEMINI).trim()
+        return if (key.isBlank() || model.isBlank()) {
+            "Image/PDF भेजने के लिए Settings में Gemini API Key और Model सेव करना ज़रूरी है। " +
+                "Attachment अभी सुरक्षित है — Gemini सेट करके दोबारा Send करें।"
+        } else {
+            null
+        }
+    }
+
+    fun attachUri(uri: Uri) = attachUris(listOf(uri))
+
+    fun attachUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val snapshot = _state.value
+        if (snapshot.isGenerating || snapshot.isSending) {
+            _state.update { it.copy(error = "जवाब आने तक नया attachment न जोड़ें।") }
+            return
+        }
+        if (snapshot.isProcessingAttachment) {
+            _state.update { it.copy(error = "पिछला attachment अभी तैयार हो रहा है — पूरा होने दें।") }
+            return
+        }
+        AttachmentRules.providerAttachmentError(snapshot.activeProvider)?.let { error ->
+            _state.update { it.copy(error = error) }
+            return
+        }
+        AttachmentRules.countError(snapshot.pendingAttachments.size, uris.size)?.let { error ->
+            _state.update { it.copy(error = error) }
+            return
+        }
+        val conversationId = activeConversationId
+        _state.update {
+            it.copy(isProcessingAttachment = true, attachmentStatus = "फ़ाइल पढ़ी जा रही है...", error = null)
+        }
+        attachmentJob?.cancel()
+        attachmentJob = viewModelScope.launch {
+            val added = mutableListOf<AiAttachment>()
+            val failures = mutableListOf<String>()
             try {
-                val attachment = withContext(Dispatchers.IO) { readAttachment(uri) }
-                _state.update {
-                    it.copy(pendingAttachments = it.pendingAttachments + attachment, error = null)
+                uris.forEachIndexed { index, uri ->
+                    _state.update {
+                        it.copy(attachmentStatus = "फ़ाइल ${index + 1}/${uris.size} तैयार हो रही है...")
+                    }
+                    try {
+                        val attachment = withContext(Dispatchers.IO) {
+                            AttachmentProcessor.read(getApplication(), uri)
+                        }
+                        added += attachment
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failures += (e.localizedMessage ?: "फ़ाइल attach नहीं हो सकी।")
+                    }
                 }
+            } finally {
+                if (activeConversationId == conversationId) {
+                    _state.update { current ->
+                        val combined = (current.pendingAttachments + added)
+                            .take(AttachmentRules.MAX_ATTACHMENTS)
+                        current.copy(
+                            pendingAttachments = combined,
+                            isProcessingAttachment = false,
+                            attachmentStatus = "",
+                            error = failures.takeIf { it.isNotEmpty() }?.joinToString("\n")
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun replaceAttachment(index: Int, uri: Uri) {
+        val snapshot = _state.value
+        if (snapshot.isGenerating || snapshot.isSending) {
+            _state.update { it.copy(error = "जवाब आने तक attachment न बदलें।") }
+            return
+        }
+        if (snapshot.isProcessingAttachment) {
+            _state.update { it.copy(error = "पिछला attachment अभी तैयार हो रहा है — पूरा होने दें।") }
+            return
+        }
+        if (index !in snapshot.pendingAttachments.indices) return
+        AttachmentRules.providerAttachmentError(snapshot.activeProvider)?.let { error ->
+            _state.update { it.copy(error = error) }
+            return
+        }
+        val conversationId = activeConversationId
+        _state.update {
+            it.copy(isProcessingAttachment = true, attachmentStatus = "नई फ़ाइल तैयार हो रही है...", error = null)
+        }
+        attachmentJob?.cancel()
+        attachmentJob = viewModelScope.launch {
+            try {
+                val attachment = withContext(Dispatchers.IO) {
+                    AttachmentProcessor.read(getApplication(), uri)
+                }
+                if (activeConversationId == conversationId) {
+                    _state.update { current ->
+                        if (index in current.pendingAttachments.indices) {
+                            val updated = current.pendingAttachments.toMutableList()
+                            updated[index] = attachment
+                            current.copy(pendingAttachments = updated, error = null)
+                        } else {
+                            current
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.update {
-                    it.copy(error = e.localizedMessage ?: "फ़ाइल attach नहीं हो सकी।")
+                if (activeConversationId == conversationId) {
+                    _state.update {
+                        it.copy(error = e.localizedMessage ?: "नई फ़ाइल attach नहीं हो सकी। पुरानी attachment बनी रहेगी।")
+                    }
+                }
+            } finally {
+                if (activeConversationId == conversationId) {
+                    _state.update {
+                        it.copy(isProcessingAttachment = false, attachmentStatus = "")
+                    }
                 }
             }
         }
@@ -248,87 +391,99 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun readAttachment(uri: Uri): AiAttachment {
-        val resolver = getApplication<Application>().contentResolver
-        val mime = resolver.getType(uri)?.takeIf { it.isNotBlank() }
-            ?: guessMime(uri.toString())
-        if (!mime.startsWith("image/") && mime != "application/pdf") {
-            throw Exception("सिर्फ Image या PDF फ़ाइल attach की जा सकती है।")
-        }
-        val name = queryDisplayName(uri) ?: "attachment"
-        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw Exception("फ़ाइल पढ़ी नहीं जा सकी।")
-        if (bytes.isEmpty()) throw Exception("फ़ाइल खाली है।")
-        if (bytes.size > MAX_ATTACHMENT_BYTES) {
-            throw Exception("फ़ाइल बहुत बड़ी है (अधिकतम 8 MB)। छोटी फ़ाइल चुनें।")
-        }
-        val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        return AiAttachment(name = name, mimeType = mime, base64 = base64)
-    }
-
-    private fun queryDisplayName(uri: Uri): String? {
-        return try {
-            val resolver = getApplication<Application>().contentResolver
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (index >= 0) cursor.getString(index) else null
-                } else {
-                    null
-                }
-            }
-        } catch (e: Exception) {
-            null
+    private fun rememberSubmittedAttachments(messageId: Long, attachments: List<AiAttachment>) {
+        if (attachments.isEmpty()) return
+        lastSubmittedAttachments[messageId] = attachments
+        while (lastSubmittedAttachments.size > 20) {
+            val oldest = lastSubmittedAttachments.keys.firstOrNull() ?: break
+            lastSubmittedAttachments.remove(oldest)
         }
     }
 
-    private fun guessMime(uriString: String): String {
-        val extension = uriString.substringAfterLast('.', "").substringBefore('?').lowercase(Locale.US)
-        val fromMap = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
-        return fromMap ?: when (extension) {
-            "pdf" -> "application/pdf"
-            "png" -> "image/png"
-            "jpg", "jpeg" -> "image/jpeg"
-            "webp" -> "image/webp"
-            else -> "application/octet-stream"
-        }
-    }
-
-    fun sendMessage(userPrompt: String, onReply: (String) -> Unit = {}) {
+    fun sendMessage(userPrompt: String, onReply: (String) -> Unit = {}): Boolean {
         val prompt = userPrompt.trim()
-        if (prompt.isBlank() || _state.value.isGenerating) return
-        val attachments = _state.value.pendingAttachments
-        _state.update { it.copy(pendingAttachments = emptyList(), error = null) }
+        val snapshot = _state.value
+        if (snapshot.isGenerating || snapshot.isSending || snapshot.isProcessingAttachment) return false
+        val attachments = snapshot.pendingAttachments
+        if (prompt.isBlank() && attachments.isEmpty()) return false
+
+        if (attachments.isNotEmpty()) {
+            AttachmentRules.providerAttachmentError(snapshot.activeProvider)?.let { error ->
+                _state.update { it.copy(error = error) }
+                return false
+            }
+            if (attachments.size > AttachmentRules.MAX_ATTACHMENTS) {
+                _state.update {
+                    it.copy(error = "एक संदेश में अधिकतम ${AttachmentRules.MAX_ATTACHMENTS} attachments भेजे जा सकते हैं।")
+                }
+                return false
+            }
+            geminiAttachmentConfigError()?.let { error ->
+                _state.update { it.copy(error = error) }
+                return false
+            }
+            if (!processor.isOnline()) {
+                _state.update {
+                    it.copy(error = "इंटरनेट ऑफ़लाइन है — image/PDF अपलोड नहीं हो सकी। इंटरनेट चालू करके दोबारा भेजें।")
+                }
+                return false
+            }
+        }
+
+        // Synchronous submission lock: a second tap before the coroutine starts is ignored.
+        _state.update {
+            it.copy(
+                isSending = true,
+                pendingAttachments = emptyList(),
+                error = null,
+                attachmentStatus = "",
+                statusText = if (attachments.isNotEmpty()) "Image/PDF AI को भेजी जा रही है..." else ""
+            )
+        }
 
         viewModelScope.launch {
-            val conversationId = ensureActiveConversationId()
             try {
-                if (handlePendingConfirmation(conversationId, prompt, onReply)) return@launch
+                val conversationId = ensureActiveConversationId()
+
+                if (attachments.isEmpty() &&
+                    handlePendingConfirmation(conversationId, prompt, onReply)
+                ) return@launch
 
                 val routed = RequestRouter.extractProviderDirective(prompt)
                 val providerOverride = routed.provider
-                val effectivePrompt = routed.cleanedPrompt.ifBlank { prompt }
+                val cleanedPrompt = routed.cleanedPrompt.ifBlank { prompt }
+                // Image-only (or PDF-only) messages still send a real image-grounded request.
+                val effectivePrompt = if (cleanedPrompt.isBlank() && attachments.isNotEmpty()) {
+                    AttachmentRules.defaultPromptForAttachments(attachments)
+                } else {
+                    cleanedPrompt
+                }
 
-                val savedPreference = withContext(Dispatchers.IO) {
-                    try {
-                        MemoryHelper.autoSavePreference(db.memoryDao(), prompt)
-                    } catch (e: Exception) {
-                        null
+                val savedPreference = if (prompt.isNotBlank()) {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            MemoryHelper.autoSavePreference(db.memoryDao(), prompt)
+                        } catch (e: Exception) {
+                            null
+                        }
                     }
+                } else {
+                    null
                 }
                 val prefix = if (savedPreference != null) "याद रख लिया! " else ""
 
-                val savedUserText = if (attachments.isNotEmpty()) {
-                    prompt + "\n\n" + attachments.joinToString("\n") { "[संलग्न: ${it.name}]" }
-                } else {
-                    prompt
+                val savedUserText = AttachmentRules.buildStoredUserText(prompt, attachments)
+                if (savedUserText.isBlank()) {
+                    _state.update { it.copy(isSending = false, pendingAttachments = attachments) }
+                    return@launch
                 }
-                withContext(Dispatchers.IO) {
+                val userMessageId = withContext(Dispatchers.IO) {
                     conversationsRepository.appendMessage(conversationId, "user", savedUserText)
                 }
+                rememberSubmittedAttachments(userMessageId, attachments)
 
-                // Phone/device commands only run when the user did not explicitly ask a provider.
-                if (providerOverride == null) {
+                // Phone/device commands must not swallow a message that carries an attachment.
+                if (attachments.isEmpty() && providerOverride == null) {
                     val outcome = withContext(Dispatchers.IO) {
                         try {
                             processor.handle(effectivePrompt)
@@ -359,6 +514,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 if (!processor.isOnline()) {
+                    if (attachments.isNotEmpty()) {
+                        val reply = prefix + "इंटरनेट ऑफ़लाइन हो गया, इसलिए image/PDF अपलोड नहीं हो सकी। " +
+                            "इंटरनेट चालू करके दोबारा भेजें।"
+                        lastSubmittedAttachments.remove(userMessageId)
+                        _state.update {
+                            it.copy(error = reply, pendingAttachments = attachments)
+                        }
+                        withContext(Dispatchers.IO) {
+                            // Remove the unsent user message so retrying does not duplicate it.
+                            conversationsRepository.deleteMessagesFrom(conversationId, userMessageId)
+                            conversationsRepository.appendMessage(conversationId, "assistant", reply, "Error")
+                        }
+                        onReply(reply)
+                        return@launch
+                    }
                     val reply = prefix + OfflineResponder.respond(effectivePrompt)
                     withContext(Dispatchers.IO) {
                         conversationsRepository.appendMessage(conversationId, "assistant", reply, "Offline Mode")
@@ -380,17 +550,30 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 val message = e.localizedMessage ?: "अज्ञात त्रुटि हुई।"
                 val reply = "माफ़ कीजिए, कुछ गड़बड़ हो गई: $message"
-                _state.update { it.copy(error = message) }
+                _state.update { current ->
+                    current.copy(
+                        error = message,
+                        pendingAttachments = if (attachments.isNotEmpty() &&
+                            current.pendingAttachments.isEmpty()
+                        ) attachments else current.pendingAttachments
+                    )
+                }
                 try {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        conversationsRepository.appendMessage(conversationId, "assistant", reply)
+                    val conversationId = activeConversationId
+                    if (conversationId != null) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            conversationsRepository.appendMessage(conversationId, "assistant", reply)
+                        }
                     }
                 } catch (ignored: Exception) {
                     // Persistence is best-effort.
                 }
                 onReply(reply)
+            } finally {
+                _state.update { it.copy(isSending = false) }
             }
         }
+        return true
     }
 
     private suspend fun handlePendingConfirmation(
@@ -455,24 +638,60 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun regenerate() {
-        if (_state.value.isGenerating) return
+        val snapshot = _state.value
+        if (snapshot.isGenerating || snapshot.isSending || snapshot.isProcessingAttachment) return
         val conversationId = activeConversationId ?: return
         viewModelScope.launch {
             val lastUser = withContext(Dispatchers.IO) {
-                val messages = conversationsRepository.messagesOnce(conversationId)
-                val user = messages.lastOrNull { it.role == "user" } ?: return@withContext null
-                conversationsRepository.deleteAssistantMessagesAfter(conversationId, user.id)
-                user
+                conversationsRepository.messagesOnce(conversationId).lastOrNull { it.role == "user" }
             } ?: return@launch
-            val userText = lastUser.text.substringBefore("\n\n[संलग्न:").trim()
-            if (userText.isBlank()) return@launch
+
+            val hasMarkers = AttachmentRules.hasAttachmentMarkers(lastUser.text)
+            val storedAttachments = lastSubmittedAttachments[lastUser.id].orEmpty()
+            if (hasMarkers && storedAttachments.isEmpty()) {
+                // Never silently resend an image/PDF question as text-only.
+                _state.update {
+                    it.copy(
+                        error = "इस संदेश के image/PDF अब memory में नहीं हैं। बिना image दोबारा भेजे नहीं जाएगा — " +
+                            "कृपया image/PDF फिर से attach करके भेजें।"
+                    )
+                }
+                return@launch
+            }
+            if (storedAttachments.isNotEmpty()) {
+                AttachmentRules.providerAttachmentError(snapshot.activeProvider)?.let { error ->
+                    _state.update { it.copy(error = error) }
+                    return@launch
+                }
+                geminiAttachmentConfigError()?.let { error ->
+                    _state.update { it.copy(error = error) }
+                    return@launch
+                }
+                if (!processor.isOnline()) {
+                    _state.update {
+                        it.copy(error = "इंटरनेट ऑफ़लाइन है — image/PDF दोबारा अपलोड नहीं हो सकी। कनेक्ट होने पर फिर कोशिश करें।")
+                    }
+                    return@launch
+                }
+            }
+
+            val userText = AttachmentRules.userPromptFromStored(lastUser.text)
             val routed = RequestRouter.extractProviderDirective(userText)
+            val prompt = when {
+                routed.cleanedPrompt.isNotBlank() -> routed.cleanedPrompt
+                storedAttachments.isNotEmpty() -> AttachmentRules.defaultPromptForAttachments(storedAttachments)
+                userText.isNotBlank() -> userText
+                else -> return@launch
+            }
+            withContext(Dispatchers.IO) {
+                conversationsRepository.deleteAssistantMessagesAfter(conversationId, lastUser.id)
+            }
             _state.update { it.copy(error = null) }
             launchGeneration(
                 conversationId = conversationId,
-                prompt = routed.cleanedPrompt.ifBlank { userText },
+                prompt = prompt,
                 providerOverride = routed.provider,
-                attachments = emptyList(),
+                attachments = storedAttachments,
                 prefix = "",
                 onReply = {}
             )
@@ -481,33 +700,80 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun editAndResend(messageId: Long, newText: String) {
         val text = newText.trim()
-        if (text.isBlank() || _state.value.isGenerating) return
+        val snapshot = _state.value
+        if (snapshot.isGenerating || snapshot.isSending || snapshot.isProcessingAttachment) return
         val conversationId = activeConversationId ?: return
         _state.update { it.copy(error = null) }
         viewModelScope.launch {
             try {
-                val routed = RequestRouter.extractProviderDirective(text)
-                val effectivePrompt = routed.cleanedPrompt.ifBlank { text }
-                val savedPreference = withContext(Dispatchers.IO) {
-                    try {
-                        MemoryHelper.autoSavePreference(db.memoryDao(), text)
-                    } catch (e: Exception) {
-                        null
+                val original = withContext(Dispatchers.IO) {
+                    conversationsRepository.messagesOnce(conversationId).firstOrNull { it.id == messageId }
+                }
+                val hasMarkers = original?.text?.let { AttachmentRules.hasAttachmentMarkers(it) } ?: false
+                val attachments = lastSubmittedAttachments[messageId].orEmpty()
+                if (hasMarkers && attachments.isEmpty()) {
+                    // Refuse instead of silently turning an image question into a text-only resend.
+                    _state.update {
+                        it.copy(
+                            error = "इस संदेश के image/PDF अब memory में नहीं हैं। बिना image edit/resend नहीं होगा — " +
+                                "कृपया image/PDF फिर से attach करके भेजें।"
+                        )
+                    }
+                    return@launch
+                }
+                if (attachments.isNotEmpty()) {
+                    AttachmentRules.providerAttachmentError(snapshot.activeProvider)?.let { error ->
+                        _state.update { it.copy(error = error) }
+                        return@launch
+                    }
+                    geminiAttachmentConfigError()?.let { error ->
+                        _state.update { it.copy(error = error) }
+                        return@launch
+                    }
+                    if (!processor.isOnline()) {
+                        _state.update {
+                            it.copy(error = "इंटरनेट ऑफ़लाइन है — image/PDF edit करके भेजी नहीं जा सकी। कनेक्ट होने पर फिर कोशिश करें।")
+                        }
+                        return@launch
                     }
                 }
-                val prefix = if (savedPreference != null) "याद रख लिया! " else ""
-                withContext(Dispatchers.IO) {
-                    conversationsRepository.deleteMessagesFrom(conversationId, messageId)
-                    conversationsRepository.appendMessage(conversationId, "user", text)
+                if (text.isBlank() && attachments.isEmpty()) return@launch
+                val routed = RequestRouter.extractProviderDirective(text)
+                val effectivePrompt = if (routed.cleanedPrompt.isBlank() && attachments.isNotEmpty()) {
+                    AttachmentRules.defaultPromptForAttachments(attachments)
+                } else {
+                    routed.cleanedPrompt.ifBlank { text }
                 }
+                val savedPreference = if (text.isNotBlank()) {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            MemoryHelper.autoSavePreference(db.memoryDao(), text)
+                        } catch (e: Exception) {
+                            null
+                        }
+                    }
+                } else {
+                    null
+                }
+                val prefix = if (savedPreference != null) "याद रख लिया! " else ""
+                val storedUserText = AttachmentRules.buildStoredUserText(text, attachments)
+                if (storedUserText.isBlank()) return@launch
+                val newMessageId = withContext(Dispatchers.IO) {
+                    conversationsRepository.deleteMessagesFrom(conversationId, messageId)
+                    conversationsRepository.appendMessage(conversationId, "user", storedUserText)
+                }
+                lastSubmittedAttachments.remove(messageId)
+                rememberSubmittedAttachments(newMessageId, attachments)
                 launchGeneration(
                     conversationId = conversationId,
                     prompt = effectivePrompt,
                     providerOverride = routed.provider,
-                    attachments = emptyList(),
+                    attachments = attachments,
                     prefix = prefix,
                     onReply = {}
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update { it.copy(error = e.localizedMessage ?: "Message edit नहीं हो सका।") }
             }
@@ -523,8 +789,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         onReply: (String) -> Unit
     ) {
         val generation = ++activeGeneration
+        val initialStatus = if (attachments.isNotEmpty()) "Image/PDF AI को भेजी जा रही है..." else ""
         _state.update {
-            it.copy(isGenerating = true, streamingText = "", statusText = "", error = null)
+            it.copy(isGenerating = true, streamingText = "", statusText = initialStatus, error = null)
         }
         generateJob = viewModelScope.launch {
             try {
@@ -583,7 +850,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     onFailure = { error ->
                         val message = error.localizedMessage ?: "अज्ञात त्रुटि हुई।"
                         val reply = prefix + "माफ़ कीजिए, अभी जवाब नहीं मिल सका: $message"
-                        _state.update { it.copy(error = message) }
+                        _state.update { current ->
+                            current.copy(
+                                error = message,
+                                // Failed image/PDF uploads are restored so the user can retry;
+                                // never leave an attachment message silently downgraded to text.
+                                pendingAttachments = if (attachments.isNotEmpty() &&
+                                    current.pendingAttachments.isEmpty()
+                                ) attachments else current.pendingAttachments
+                            )
+                        }
                         withContext(Dispatchers.IO) {
                             conversationsRepository.appendMessage(conversationId, "assistant", reply, "Error")
                         }
@@ -596,6 +872,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 val message = e.localizedMessage ?: "अज्ञात त्रुटि हुई।"
                 val reply = prefix + "माफ़ कीजिए, कुछ गड़बड़ हो गई: $message"
+                _state.update { current ->
+                    current.copy(
+                        error = message,
+                        pendingAttachments = if (attachments.isNotEmpty() &&
+                            current.pendingAttachments.isEmpty()
+                        ) attachments else current.pendingAttachments
+                    )
+                }
                 try {
                     withContext(NonCancellable + Dispatchers.IO) {
                         conversationsRepository.appendMessage(conversationId, "assistant", reply)
@@ -633,7 +917,4 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return turns.reversed()
     }
 
-    private companion object {
-        const val MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
-    }
 }

@@ -14,13 +14,39 @@ enum class AssistantMode {
     ERROR
 }
 
+/**
+ * Visible greeting/status rules. "Hey Durgesh" is only shown while microphone
+ * recognition is genuinely active in LISTENING mode — never merely because the
+ * service is on or a mode transition is pending.
+ */
+object AssistantGreeting {
+    const val IDLE = "Hello Durgesh"
+    const val LISTENING = "Hey Durgesh"
+
+    fun statusText(
+        mode: AssistantMode,
+        isPaused: Boolean,
+        recognitionActive: Boolean,
+        fallback: String
+    ): String = when {
+        isPaused -> IDLE
+        mode == AssistantMode.LISTENING && recognitionActive -> LISTENING
+        mode == AssistantMode.LISTENING -> IDLE
+        mode == AssistantMode.OFF || mode == AssistantMode.WAKE_WORD -> IDLE
+        fallback.isBlank() -> IDLE
+        else -> fallback
+    }
+}
+
 /** Process-wide observable assistant state. Updated only from the main thread. */
 object PoojaAssistantState {
     var serviceActive by mutableStateOf(false)
     var mode by mutableStateOf(AssistantMode.OFF)
-    var statusText by mutableStateOf("Assistant बंद है। \"बोलिए\" दबाकर शुरू करें।")
+    var statusText by mutableStateOf(AssistantGreeting.IDLE)
+    /** True only after SpeechRecognizer.startListening() succeeded and before it ends/errors/cancels. */
+    var recognitionActive by mutableStateOf(false)
     var userText by mutableStateOf("")
-    var replyText by mutableStateOf("नमस्ते! मैं पूजा हूँ। \"Hey POOJA\" या \"सुनो पूजा\" बोलिए।")
+    var replyText by mutableStateOf("नमस्ते! मैं DREAM AI हूँ। \"Hey DREAM\" या \"सुनो ड्रीम\" बोलिए।")
     var providerInfo by mutableStateOf("")
     var pendingPrompt by mutableStateOf<String?>(null)
     var isPaused by mutableStateOf(false)
@@ -55,15 +81,41 @@ object PoojaAssistantState {
         private set
     var ttsRangeEnd by mutableStateOf(0)
         private set
+    /** Measured RMS amplitude (0..1) from decoded synthesized PCM audio. */
+    var ttsAmplitude by mutableStateOf(0f)
+        private set
+    /** Increments on each real audio amplitude sample; drives avatar updates. */
+    var ttsAmplitudeSeq by mutableStateOf(0)
+        private set
+    /** "pcm-amplitude" when real PCM analysis drives lip-sync; "tts-text-fallback" otherwise. */
+    var ttsAudioMode by mutableStateOf("idle")
+        private set
 
-    fun modeLabel(): String = when (mode) {
-        AssistantMode.OFF -> "बंद"
-        AssistantMode.WAKE_WORD -> "Wake Word का इंतज़ार"
-        AssistantMode.LISTENING -> "सुन रही हूँ"
-        AssistantMode.UNDERSTANDING -> "समझ रही हूँ"
-        AssistantMode.THINKING -> "सोच रही हूँ"
-        AssistantMode.SPEAKING -> "बोल रही हूँ"
-        AssistantMode.ERROR -> "त्रुटि"
+    val isListeningNow: Boolean
+        get() = !isPaused && mode == AssistantMode.LISTENING && recognitionActive
+
+    /** Real-time visible status used by Voice UI, avatar captions and notifications. */
+    fun statusForUi(): String = AssistantGreeting.statusText(
+        mode = mode,
+        isPaused = isPaused,
+        recognitionActive = recognitionActive,
+        fallback = statusText
+    )
+
+    fun modeLabel(): String = when {
+        isPaused -> AssistantGreeting.IDLE
+        isListeningNow -> AssistantGreeting.LISTENING
+        mode == AssistantMode.OFF || mode == AssistantMode.WAKE_WORD -> AssistantGreeting.IDLE
+        mode == AssistantMode.LISTENING -> AssistantGreeting.IDLE
+        mode == AssistantMode.UNDERSTANDING -> "समझ रही हूँ"
+        mode == AssistantMode.THINKING -> "सोच रही हूँ"
+        mode == AssistantMode.SPEAKING -> "बोल रही हूँ"
+        mode == AssistantMode.ERROR -> "त्रुटि"
+        else -> AssistantGreeting.IDLE
+    }
+
+    fun onTtsMode(mode: String) {
+        if (mode.isNotBlank()) ttsAudioMode = mode
     }
 
     fun onTtsStart(text: String, rate: Float) {
@@ -73,7 +125,17 @@ object PoojaAssistantState {
         ttsRate = rate.coerceIn(0.5f, 2.0f)
         ttsRangeStart = 0
         ttsRangeEnd = 0
+        if (ttsAudioMode == "idle") ttsAudioMode = "tts-text-fallback"
+        ttsAmplitude = 0f
+        ttsAmplitudeSeq += 1
         ttsActive = true
+    }
+
+    /** Real PCM amplitude update from the audio playback thread (main thread callback). */
+    fun onTtsAmplitude(amplitude: Float) {
+        if (!ttsActive) return
+        ttsAmplitude = amplitude.coerceIn(0f, 1f)
+        ttsAmplitudeSeq += 1
     }
 
     fun onTtsRange(start: Int, end: Int) {
@@ -89,18 +151,24 @@ object PoojaAssistantState {
         ttsActive = false
         ttsRangeStart = 0
         ttsRangeEnd = 0
+        ttsAmplitude = 0f
+        ttsAmplitudeSeq += 1
+        ttsAudioMode = "idle"
         if (wasActive) ttsSeq += 1
     }
 
     fun resetToOff() {
         serviceActive = false
         mode = AssistantMode.OFF
-        statusText = "Assistant बंद है। \"बोलिए\" दबाकर शुरू करें।"
+        statusText = AssistantGreeting.IDLE
+        recognitionActive = false
         pendingPrompt = null
         isPaused = false
         ttsActive = false
         ttsRangeStart = 0
         ttsRangeEnd = 0
+        ttsAmplitude = 0f
+        ttsAudioMode = "idle"
         expression = AvatarExpressions.NEUTRAL
     }
 }

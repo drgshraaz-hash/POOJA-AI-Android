@@ -44,6 +44,7 @@ import com.pooja.ai.data.settings.PersonaMode
 import com.pooja.ai.data.settings.Personality
 import com.pooja.ai.data.settings.SettingsRepository
 import com.pooja.ai.data.voice.PoojaVoiceManager
+import com.pooja.ai.data.voice.VoicePlaybackListener
 import com.pooja.ai.ui.components.GlassCard
 import com.pooja.ai.ui.components.isDarkPremiumTheme
 import com.pooja.ai.ui.components.PremiumBackground
@@ -120,7 +121,22 @@ fun SettingsScreen(
                 )
                 testManager = manager
                 ttsReady = true
+            } else {
+                feedback = "TTS इंजन लोड नहीं हो सका — फोन की Text-to-Speech settings जाँचें।"
             }
+        }
+        manager.playbackListener = object : VoicePlaybackListener {
+            override fun onSpeechStart(utteranceId: String, text: String) {
+                feedback = "Voice Test चल रहा है..."
+            }
+            override fun onSpeechRange(utteranceId: String, start: Int, end: Int) {}
+            override fun onSpeechDone(utteranceId: String) {
+                feedback = "Voice Test पूरा हुआ।"
+            }
+            override fun onSpeechError(utteranceId: String) {
+                feedback = "Voice Test विफल — TTS आवाज़ नहीं चल सकी। दूसरा voice चुनें या फोन की TTS settings जाँचें।"
+            }
+            override fun onSpeechStop(utteranceId: String?) {}
         }
         onDispose { manager.shutdown() }
     }
@@ -428,7 +444,7 @@ fun SettingsScreen(
                                 settingsViewModel.voicePitch,
                                 settingsViewModel.voiceName
                             )
-                            testManager?.speak("नमस्ते! मैं पूजा हूँ। यह मेरी आवाज़ है।")
+                            testManager?.speak("नमस्ते! मैं DREAM AI हूँ। यह मेरी आवाज़ है।")
                         },
                         enabled = ttsReady,
                         modifier = Modifier
@@ -553,7 +569,7 @@ fun SettingsScreen(
 
                     ToggleRow(
                         title = "Wake Word",
-                        subtitle = "\"Hey POOJA\" / \"सुनो पूजा\" बोलने पर अपने-आप सुनना शुरू करें",
+                        subtitle = "\"Hey DREAM\" / \"सुनो ड्रीम\" बोलने पर अपने-आप सुनना शुरू करें (पुराने \"Hey POOJA\" / \"सुनो पूजा\" भी चलेंगे)",
                         checked = settingsViewModel.wakeWordEnabled,
                         onCheckedChange = { settingsViewModel.updateWakeWordEnabled(it) }
                     )
@@ -571,7 +587,7 @@ fun SettingsScreen(
                     )
                     ToggleRow(
                         title = "Barge-in (बीच में रोकना)",
-                        subtitle = "पूजा बोलते समय आप बोलें तो आवाज़ रुक जाए (डिवाइस के echo-cancellation पर निर्भर)",
+                        subtitle = "DREAM AI बोलते समय आप बोलें तो आवाज़ रुक जाए (डिवाइस के echo-cancellation पर निर्भर)",
                         checked = settingsViewModel.bargeInEnabled,
                         onCheckedChange = { settingsViewModel.updateBargeInEnabled(it) }
                     )
@@ -680,7 +696,7 @@ fun SettingsScreen(
                     )
                     PermissionRow(
                         title = "Modify system settings (Brightness)",
-                        description = "Brightness बदलने के लिए — Settings पेज खुलेगा, वहाँ POOJA AI को Allow करें",
+                        description = "Brightness बदलने के लिए — Settings पेज खुलेगा, वहाँ DREAM AI को Allow करें",
                         granted = writeSettingsGranted,
                         requestLabel = "खोलें",
                         onRequest = { openWriteSettings(context) { feedback = it } }
@@ -693,11 +709,26 @@ fun SettingsScreen(
                         onRequest = { openBatterySettings(context) { feedback = it } }
                     )
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "ज़रूरी नोट: Android 14+ पर OS कभी-कभी बैकग्राउंड/reboot से Microphone Foreground Service शुरू नहीं करने देता — उस स्थिति में ऐप खोलते ही Assistant शुरू हो जाता है। Listening हमेशा Notification और स्क्रीन पर दिखता है; Pause और Stop हमेशा उपलब्ध हैं।\n\nPrivacy: API Keys फोन के Keystore में एन्क्रिप्ट होकर रहती हैं और GitHub पर कभी नहीं भेजी जातीं। Calls / SMS / WhatsApp भेजने और यादें/चैट/नोट्स मिटाने से पहले हमेशा Confirm पूछा जाता है। Contacts, Location और Media डेटा सिर्फ़ आपके कमांड पूरे करने के लिए फोन पर ही इस्तेमाल होता है।",
+                        text = "ज़रूरी नोट: Android 14+ पर OS कभी-कभी बैकग्राउंड/reboot से Microphone Foreground Service शुरू नहीं करने देता — उस स्थिति में ऐप खोलते ही Assistant शुरू हो जाता है। Listening हमेशा Notification और स्क्रीन पर दिखता है; Pause और Stop हमेशा उपलब्ध हैं।\n\nPrivacy: API Keys फोन के Keystore में एन्क्रिप्ट होकर रहती हैं और GitHub/डेवलपर को कभी नहीं भेजी जातीं। Calls / SMS / WhatsApp भेजने और यादें/चैट/नोट्स मिटाने से पहले हमेशा Confirm पूछा जाता है। Contacts, Location और Media डेटा सिर्फ़ आपके कमांड पूरे करने के लिए फोन पर ही इस्तेमाल होता है। Chat, memories और notes फ़ोन की local database में रहते हैं; आपकी चुनी हुई Image/PDF attachments जाँचने के लिए केवल उसी AI provider (Gemini) को भेजी जातीं हैं जिसे आप इंटरनेट चालू रखकर चुनते हैं।",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 10.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "AI पहचान, सुरक्षा और शर्तें (About / Privacy / Terms)",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "DREAM AI एक AI सॉफ़्टवेयर साथी है — असली इंसान, डॉक्टर, वकील या वित्तीय सलाहकार नहीं। इसके जवाब AI मॉडल (Gemini, DeepSeek या आपका Custom API) से आते हैं और गलत, अधूरे या पुराने हो सकते हैं; स्वास्थ्य, कानून, पैसों, सुरक्षा या ज़रूरी फ़ैसलों से पहले उत्तर और कार्रवाई को स्वतंत्र रूप से जाँच-परख लें।\n\nSafety: बिना confirmation कोई Call, SMS, WhatsApp, settings बदलाव या data delete नहीं होता। Microphone सिर्फ Assistant चालू होने पर और सिर्फ आपकी अनुमति से सुनता है; Status स्क्रीन पर और Notification में हमेशा दिखता है।\n\nTerms: DREAM AI का उपयोग अपनी ज़िम्मेदारी और लागू कानूनों के अनुसार करें। गैर-कानूनी, हानिकारक या दूसरों की निजता भंग करने वाले कामों के लिए इसका उपयोग न करें। Gemini/DeepSeek/Custom provider की अपनी शर्तें लागू होती हैं। ऐप बिना किसी वारंटी के 'जैसा है' उपलब्ध है।",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp
                     )
                 }
 
@@ -1071,7 +1102,7 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "POOJA AI",
+                                text = "DREAM AI",
                                 color = MaterialTheme.colorScheme.onBackground,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1081,15 +1112,22 @@ fun SettingsScreen(
                                 try {
                                     context.packageManager
                                         .getPackageInfo(context.packageName, 0)
-                                        .versionName ?: "5.1.0"
+                                        .versionName ?: "5.2.0"
                                 } catch (e: Exception) {
-                                    "5.1.0"
+                                    "5.2.0"
                                 }
                             }
                             Text(
-                                text = "Version $versionName • Premium AI Assistant",
+                                text = "Version $versionName • Premium AI Companion",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 12.sp
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "DREAM AI एक AI सॉफ़्टवेयर साथी है, असली इंसान नहीं। ज़रूरी जानकारी और कार्रवाई जाँच-परखकर लें।",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 10.sp,
+                                lineHeight = 13.sp
                             )
                         }
                     }
@@ -1142,7 +1180,7 @@ private fun SettingsTopBar(onBack: () -> Unit) {
                 letterSpacing = 2.sp
             )
             Text(
-                text = "POOJA AI कॉन्फ़िगरेशन",
+                text = "DREAM AI कॉन्फ़िगरेशन",
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                 fontSize = 11.sp
             )

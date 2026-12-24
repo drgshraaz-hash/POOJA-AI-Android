@@ -261,6 +261,28 @@ const silSample = silence.sample(50.02);
 const silTargets = computeFaceTargets(createAnimState(), { blink: 0, talking: true, sample: silSample });
 assert(!silTargets.jawOpen && !silTargets.viseme_aa, 'whitespace-only speech yields no mouth shapes');
 
+// 6h. Real PCM amplitude envelope gates the viseme weights: measured silence
+// closes the mouth even while playback is active; amplitude > 0 opens it.
+const ampAnim = createAnimState();
+ampAnim.mood = { ...STATE_MOODS.speaking };
+for (let i = 0; i < 30; i++) updateMouthEnvelope(ampAnim, 1 / 60, true);
+const ampZero = computeFaceTargets(ampAnim, {
+  blink: 0, talking: true,
+  sample: { weights: { jawOpen: 0.6, viseme_aa: 0.8, mouthFunnel: 0.4 }, envelope: 0 },
+});
+assert(!ampZero.jawOpen && !ampZero.viseme_aa && !ampZero.mouthFunnel,
+  'measured PCM silence (envelope 0) keeps mouth visemes closed despite active playback');
+const ampMid = computeFaceTargets(ampAnim, {
+  blink: 0, talking: true,
+  sample: { weights: { jawOpen: 0.6, viseme_aa: 0.8 }, envelope: 0.5 },
+});
+const ampFull = computeFaceTargets(ampAnim, {
+  blink: 0, talking: true,
+  sample: { weights: { jawOpen: 0.6, viseme_aa: 0.8 }, envelope: 1 },
+});
+assert(ampMid.jawOpen > 0 && approx(ampFull.jawOpen / ampMid.jawOpen, 2.0, 0.02) &&
+  ampMid.viseme_aa > 0, 'PCM amplitude scales mouth viseme weights linearly');
+
 // ---------------------------------------------------------------------------
 // 7. Speaking body sync + intensity scaling
 // ---------------------------------------------------------------------------

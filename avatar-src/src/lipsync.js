@@ -1,10 +1,11 @@
 // Pure lip-sync planning logic for the POOJA 3D avatar.
 // No DOM / Three.js dependencies, so it can be unit-tested in Bun/Node.
 //
-// The schedule is derived from the real text sent to Android TextToSpeech and
-// is gated/re-anchored by real TTS playback events (onStart / onRangeStart /
-// onDone). Android TTS does not expose PCM amplitude, so this is a
-// phoneme/viseme-based approximation that never runs without active TTS audio.
+// The schedule is derived from the real text sent to Android TextToSpeech for
+// viseme SHAPE. The mouth-opening ENVELOPE can now be driven by measured RMS
+// from the real synthesized PCM audio (Kotlin synthesizeToFile -> WavPcm ->
+// AudioTrack); if synthesis-to-file is unavailable, the text schedule remains
+// gated by actual TTS playback events. The mouth never runs without active audio.
 
 export const VISEME_SHAPES = {
   aa: { viseme_aa: 0.95, jawOpen: 0.62, mouthLowerDownLeft: 0.12, mouthLowerDownRight: 0.12 },
@@ -171,6 +172,29 @@ export function blendWeights(a, b, k) {
     out[key] = (out[key] || 0) + (b[key] || 0) * kk;
   }
   return out;
+}
+
+/**
+ * Maps measured PCM RMS (0..1, from WavPcm.rmsEnvelope in Kotlin) to the
+ * avatar's mouth-opening envelope. This is a fixed, deterministic gain curve
+ * on real audio energy — never random, and exactly 0 during digital silence
+ * or below the noise gate.
+ */
+export function amplitudeToEnvelope(rms) {
+  const v = Number(rms);
+  if (!(v > 0.004)) return 0;
+  return Math.max(0, Math.min(1, Math.pow(Math.min(1, v) * 2.8, 0.75)));
+}
+
+/**
+ * When speech came from the PCM-amplitude path, replace the text-schedule
+ * envelope with the measured audio amplitude while keeping the scheduled
+ * viseme shape. Text-fallback speech leaves the sample unchanged.
+ */
+export function applyRealAmplitude(sample, realAudio, amplitude) {
+  if (!sample) return sample;
+  if (!realAudio) return sample;
+  return { ...sample, envelope: amplitudeToEnvelope(amplitude) };
 }
 
 const SUSTAIN_CYCLE = ['aa', 'E', 'O', 'nn', 'I', 'DD', 'U', 'aa', 'PP', 'aa', 'kk', 'E', 'RR', 'aa'];

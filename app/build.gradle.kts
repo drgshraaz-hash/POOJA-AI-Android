@@ -12,8 +12,8 @@ android {
         applicationId = "com.pooja.ai"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "5.1.0"
+        versionCode = 9
+        versionName = "5.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

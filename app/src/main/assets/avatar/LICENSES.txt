@@ -1,7 +1,7 @@
-POOJA AI — 3D Avatar Asset Notices
+DREAM AI — 3D Avatar Asset Notices
 ===================================
 
-This folder contains offline 3D avatar assets used by the POOJA AI Voice screen.
+This folder contains offline 3D avatar assets used by the DREAM AI Voice screen.
 No network access is required or used at runtime.
 
 1) pooja_avatar.glb (recolored/optimized female avatar, CC0 1.0)
@@ -11,7 +11,7 @@ MakeHuman / MPFB character. MakeHuman-generated characters and MPFB assets are
 released under Creative Commons Zero 1.0 Universal (CC0 1.0) public domain
 dedication: https://creativecommons.org/publicdomain/zero/1.0/
 
-POOJA modifications: outfit texture recolored to an ice-white / royal-blue
+DREAM AI avatar modifications: outfit texture recolored to an ice-white / royal-blue
 futuristic top with deep-blue jeans; skin texture warmed to a natural Indian
 tone; hair darkened; textures downscaled (max 1024 px) and re-encoded; geometry
 quantized and compressed with EXT_meshopt_compression. Morph targets (ARKit

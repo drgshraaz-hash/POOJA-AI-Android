@@ -24,7 +24,10 @@ data class AvatarRuntimeState(
     val ttsRate: Float,
     val ttsRangeStart: Int,
     val ttsRangeEnd: Int,
-    val expression: String = "neutral"
+    val expression: String = "neutral",
+    val ttsAmplitude: Float = 0f,
+    val ttsAmplitudeSeq: Int = 0,
+    val ttsAudioMode: String = "idle"
 )
 
 /** Maps the real assistant engine mode to one of the avatar's five visual states. */

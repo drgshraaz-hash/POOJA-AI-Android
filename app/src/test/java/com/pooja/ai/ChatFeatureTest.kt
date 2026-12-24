@@ -80,6 +80,23 @@ class RequestRouterTest {
             RequestRouter.stripWake("सुनो पूजा, Home Minister को कॉल करो")
         )
     }
+
+    @Test
+    fun dreamWakeWordIsStrippedAndLegacyStillWorks() {
+        val dream = RequestRouter.extractProviderDirective("Hey DREAM, टॉर्च चालू करो")
+        assertNull(dream.provider)
+        assertEquals("टॉर्च चालू करो", dream.cleanedPrompt)
+
+        assertEquals(
+            "Home Minister को कॉल करो",
+            RequestRouter.stripWake("सुनो ड्रीम, Home Minister को कॉल करो")
+        )
+        // Legacy wake prefix remains supported for existing users and tests.
+        assertEquals(
+            "टॉर्च बंद करो",
+            RequestRouter.stripWake("Hey Pooja, टॉर्च बंद करो")
+        )
+    }
 }
 
 class AiStreamParserTest {

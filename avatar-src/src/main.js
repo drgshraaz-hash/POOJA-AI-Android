@@ -1,4 +1,4 @@
-// POOJA AI — 3D avatar renderer (Three.js r160, bundled offline).
+// DREAM AI — 3D avatar renderer (Three.js r160, bundled offline).
 // Runs inside an Android WebView. Kotlin drives state / real TTS events through
 // window.PoojaAvatar; this script reports readiness, errors and perf back via
 // window.PoojaNative. No network access is used.
@@ -12,7 +12,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { buildSchedule, VisemeTrack, DRIVEN_SHAPES } from './lipsync.js';
+import { buildSchedule, VisemeTrack, DRIVEN_SHAPES, applyRealAmplitude, amplitudeToEnvelope } from './lipsync.js';
 import {
   AVATAR_STATES, AVATAR_EXPRESSIONS, createAnimState, setAnimState, setAnimExpression,
   updateMood, breathCurve, updateBlink,
@@ -88,6 +88,12 @@ const speech = {
   text: '',
   schedule: null,
   track: null,
+  // Real PCM amplitude path (Kotlin AudioTrack playback). When realAudio is
+  // true the scheduled viseme shape is scaled by measured audio amplitude.
+  realAudio: false,
+  amplitude: 0,
+  amplitudeSeq: -1,
+  audioMode: 'none',
 };
 
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -179,10 +185,7 @@ function disposeSceneResources() {
 
 function releaseGpu() {
   stopLoop();
-  speech.active = false;
-  if (speech.track) {
-    try { speech.track.stop(); } catch (e) {}
-  }
+  stopSpeech();
   speech.track = null;
   speech.schedule = null;
   if (app.bounds) {
@@ -636,13 +639,20 @@ function loadModel() {
 
 function stopSpeech() {
   speech.active = false;
+  speech.realAudio = false;
+  speech.amplitude = 0;
+  speech.amplitudeSeq = -1;
+  speech.audioMode = 'none';
   if (speech.track) speech.track.stop();
 }
 
 /**
- * info: { active, session, seq, text, rate, rangeStart, rangeEnd }
- * - `session` increments on every TTS onStart.
- * - `seq` increments on every onRangeStart / onDone / onError / onStop.
+ * info: { active, session, seq, text, rate, rangeStart, rangeEnd,
+ *         amplitude, amplitudeSeq, audioMode }
+ * - `session` increments on every real audio playback start.
+ * - `seq` increments on every TTS range / mode / done / error / stop event.
+ * - `amplitude` is measured PCM RMS (0..1) only when audioMode is
+ *   "pcm-amplitude"; otherwise the avatar uses text-gated visemes.
  */
 function setSpeech(info) {
   if (app.disposed || !info || typeof info !== 'object') return;
@@ -658,6 +668,12 @@ function setSpeech(info) {
   const seq = typeof info.seq === 'number' ? info.seq : 0;
   const rate = clamp(Number(info.rate) || 1, 0.5, 2);
   const rangeStart = Math.max(0, Number(info.rangeStart) || 0);
+  const audioMode = typeof info.audioMode === 'string' ? info.audioMode : 'tts-text-fallback';
+  const realAudio = audioMode === 'pcm-amplitude';
+  const amplitude = realAudio ? clamp(Number(info.amplitude) || 0, 0, 1) : 0;
+  const amplitudeSeq = Number.isFinite(Number(info.amplitudeSeq))
+    ? Number(info.amplitudeSeq)
+    : null;
   const now = nowSec();
 
   if (session !== speech.session || !speech.active || !speech.track) {
@@ -669,8 +685,22 @@ function setSpeech(info) {
     speech.schedule = buildSchedule(speech.text, MAX_SPEECH_CHARS);
     speech.track = new VisemeTrack(speech.schedule);
     speech.active = true;
+    speech.audioMode = audioMode;
+    speech.realAudio = realAudio;
+    speech.amplitude = amplitude;
+    speech.amplitudeSeq = amplitudeSeq !== null ? amplitudeSeq : 0;
     speech.track.start(rate, now, rangeStart);
   } else {
+    speech.audioMode = audioMode;
+    speech.realAudio = realAudio;
+    if (realAudio) {
+      if (amplitudeSeq === null || amplitudeSeq !== speech.amplitudeSeq) {
+        speech.amplitude = amplitude;
+        speech.amplitudeSeq = amplitudeSeq !== null ? amplitudeSeq : speech.amplitudeSeq + 1;
+      }
+    } else {
+      speech.amplitude = 0;
+    }
     if (rangeStart > 0 && seq !== speech.seq) {
       speech.track.reanchor(now, rangeStart);
     }
@@ -732,7 +762,7 @@ function updateAnimation(dt, now) {
 
   let sample = null;
   if (talking && anim.mouthEnv > 0.0005) {
-    sample = speech.track.sample(now);
+    sample = applyRealAmplitude(speech.track.sample(now), speech.realAudio, speech.amplitude);
   }
   const speechPulse = talking && sample
     ? anim.mouthEnv * clamp(sample.envelope || 0, 0, 1)
@@ -909,6 +939,11 @@ function debugInfo() {
     speechActive: speech.active,
     speechSession: speech.session,
     speechSeq: speech.seq,
+    speechRealAudio: speech.realAudio,
+    speechAmplitude: +speech.amplitude.toFixed(4),
+    speechAmplitudeSeq: speech.amplitudeSeq,
+    speechAudioMode: speech.audioMode,
+    speechEnvelope: +(speech.realAudio ? amplitudeToEnvelope(speech.amplitude) : 0).toFixed(3),
     talking: !!(speech.active && config.sync && speech.track),
     viseme: active ? speech.track.sample(nowSec()).viseme : null,
   });

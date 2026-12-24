@@ -2,4 +2,5 @@
 <paths>
     <cache-path name="scan_cache" path="scan_tmp/" />
     <files-path name="scans" path="scans/" />
+    <cache-path name="chat_camera" path="chat_camera/" />
 </paths>

@@ -1,4 +1,4 @@
-import { buildSchedule, VisemeTrack, VISEME_SHAPES, classifyChar, DRIVEN_SHAPES, blendWeights } from '../src/lipsync.js';
+import { buildSchedule, VisemeTrack, VISEME_SHAPES, classifyChar, DRIVEN_SHAPES, blendWeights, amplitudeToEnvelope, applyRealAmplitude } from '../src/lipsync.js';
 
 let failures = 0;
 function assert(cond, msg) { if (!cond) { failures++; console.error('FAIL:', msg); } else { console.log('ok  :', msg); } }
@@ -66,7 +66,19 @@ assert(atAnchor.viseme === expected.viseme, 'reanchor aligns viseme to word offs
 const bw = blendWeights({ jawOpen: 0.5, viseme_aa: 1 }, { jawOpen: 0.1, mouthFunnel: 0.8 }, 0.5);
 assert(approx(bw.jawOpen, 0.3) && approx(bw.viseme_aa, 0.5) && approx(bw.mouthFunnel, 0.4), 'blendWeights interpolates correctly');
 
-// 7. All driven shapes are valid names
+// 7. Real PCM amplitude envelope mapping
+assert(amplitudeToEnvelope(0) === 0 && amplitudeToEnvelope(0.001) === 0 && amplitudeToEnvelope(NaN) === 0, 'silence / noise gate maps to closed mouth (0)');
+assert(amplitudeToEnvelope(0.05) > 0.1 && amplitudeToEnvelope(0.05) < amplitudeToEnvelope(0.2), 'measured RMS monotonic mapping');
+assert(amplitudeToEnvelope(0.8) === 1, 'loud audio clamps to full envelope');
+const activeSample = { weights: { viseme_aa: 1 }, envelope: 1, viseme: 'aa', progress: 0.5, sustained: false };
+assert(applyRealAmplitude(activeSample, false, 0.3) === activeSample, 'text-fallback mode leaves scheduled sample unchanged');
+const silent = applyRealAmplitude(activeSample, true, 0);
+assert(silent.envelope === 0 && silent.weights.viseme_aa === 1 && silent.viseme === 'aa', 'real-audio silence keeps viseme shape but closes envelope');
+const loud = applyRealAmplitude(activeSample, true, 0.4);
+assert(loud.envelope > 0.8 && loud.envelope <= 1, 'real-audio amplitude drives sample envelope');
+assert(applyRealAmplitude(null, true, 0.4) === null, 'missing sample stays null');
+
+// 8. All driven shapes are valid names
 assert(DRIVEN_SHAPES.includes('jawOpen') && DRIVEN_SHAPES.includes('eyeBlinkLeft') && DRIVEN_SHAPES.includes('viseme_aa'), 'DRIVEN_SHAPES contains core morph names');
 assert(new Set(DRIVEN_SHAPES).size === DRIVEN_SHAPES.length, 'DRIVEN_SHAPES has no duplicates');
 

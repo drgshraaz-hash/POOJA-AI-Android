@@ -118,8 +118,8 @@ class SmartAiRouter(
                 model = model,
                 customBaseUrl = settingsRepository.getCustomBaseUrl()
             )
-            if (autoMode) {
-                onStage("${provider.label} से जवाब ला रही हूँ...")
+            if (attachments.isNotEmpty()) {
+                onStage("${provider.label} को image/PDF भेजी जा रही है...")
             } else {
                 onStage("${provider.label} से जवाब ला रही हूँ...")
             }

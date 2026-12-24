@@ -88,6 +88,12 @@ class PhoneCommandProcessor(private val context: Context) {
         }
     }
 
+    fun hasPendingChoice(): Boolean = pendingChoice != null
+
+    fun clearPendingChoice() {
+        pendingChoice = null
+    }
+
     private val db by lazy { PoojaDatabase.getDatabase(context) }
     private val memoryDao: MemoryDao get() = db.memoryDao()
     private val noteDao: NoteDao get() = db.noteDao()
@@ -108,7 +114,7 @@ class PhoneCommandProcessor(private val context: Context) {
         val choice = pendingChoice
         if (choice != null) {
             pendingChoice = null
-            val selected = resolveContactChoice(t, choice.options)
+            val selected = CommandTextParser.resolveContactChoice(t, choice.options)
             if (selected != null) {
                 return when (choice.kind) {
                     "call" -> CommandOutcome.Confirm(
@@ -386,6 +392,8 @@ class PhoneCommandProcessor(private val context: Context) {
     private fun stripWake(input: String): String {
         var text = input.trim()
         val wakePrefixes = listOf(
+            "hey dream", "hey dream ai", "ok dream", "okay dream", "hello dream", "hi dream",
+            "सुनो ड्रीम", "हे ड्रीम", "अरे ड्रीम", "ड्रीम सुनो", "ड्रीम", "dream ai", "dream",
             "hey pooja", "ok pooja", "okay pooja", "hello pooja", "hi pooja",
             "सुनो पूजा", "हे पूजा", "अरे पूजा", "पूजा सुनो", "पूजा",
             "pooja", "hey puja", "suno pooja"
@@ -415,53 +423,6 @@ class PhoneCommandProcessor(private val context: Context) {
         "brightness", "ब्राइटनेस", "चमक", "आवाज", "आवाज़", "volume", "वॉल्यूम",
         "settings", "सेटिंग", "सेटिंग्स", "wifi", "वाईफाई", "bluetooth", "ब्लूटूथ"
     )
-
-    private fun normalizeName(value: String): String =
-        value.lowercase(Locale("hi", "IN")).replace(Regex("[\\s\\-_.()]+"), " ").trim()
-
-    private fun resolveContactChoice(t: String, options: List<Pair<String, String>>): Pair<String, String>? {
-        if (options.isEmpty()) return null
-        val digits = t.filter { it.isDigit() }
-        if (digits.length >= 4) {
-            options.firstOrNull { option ->
-                val optionDigits = option.second.filter { it.isDigit() }
-                optionDigits.endsWith(digits.takeLast(10)) || digits.endsWith(optionDigits.takeLast(10))
-            }?.let { return it }
-        }
-        val ordinals = listOf(
-            listOf("पहला", "पहली", "पहले", "first", "1"),
-            listOf("दूसरा", "दूसरी", "दूसरे", "second", "2"),
-            listOf("तीसरा", "तीसरी", "तीसरे", "third", "3"),
-            listOf("चौथा", "चौथी", "चौथे", "fourth", "4"),
-            listOf("पांचवां", "पांचवा", "fifth", "5"),
-            listOf("छठा", "छठी", "sixth", "6")
-        )
-        val tokens = t.split(" ").filter { it.isNotBlank() }
-        for (i in options.indices) {
-            if (i < ordinals.size && ordinals[i].any { word -> t == word || tokens.contains(word) }) {
-                return options[i]
-            }
-        }
-        // Match by contact name spoken in the answer.
-        var best: Pair<String, String>? = null
-        var bestScore = 0
-        for (option in options) {
-            val optionName = normalizeName(option.first)
-            if (optionName.isBlank()) continue
-            val score = when {
-                t.contains(optionName) -> optionName.length + 10
-                optionName.contains(t) && t.length >= 2 -> t.length
-                else -> tokens.count { token ->
-                    token.length >= 2 && optionName.split(" ").any { it == token || it.contains(token) }
-                }
-            }
-            if (score > bestScore) {
-                bestScore = score
-                best = option
-            }
-        }
-        return if (bestScore > 0) best else null
-    }
 
     private fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
@@ -644,7 +605,7 @@ class PhoneCommandProcessor(private val context: Context) {
                         Uri.parse("package:${context.packageName}")
                     )
                 )
-                return "Brightness बदलने के लिए Settings में POOJA AI को 'Modify system settings' की अनुमति दें। मैंने अनुमति पेज खोलने की कोशिश की है।"
+                return "Brightness बदलने के लिए Settings में DREAM AI को 'Modify system settings' की अनुमति दें। मैंने अनुमति पेज खोलने की कोशिश की है।"
             }
             val current = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
             val percentMatch = Regex("(\\d{1,3})\\s*(?:%|प्रतिशत|percent)").find(t)
@@ -955,9 +916,8 @@ class PhoneCommandProcessor(private val context: Context) {
         return launchFirst(selector, playStoreish)
     }
 
-    private fun findPhoneNumberInMessage(t: String): String? {
-        return Regex("(?:\\+?91[\\s-]?)?[6-9]\\d{9}|\\+?\\d{10,13}").find(t)?.value?.replace(" ", "")?.replace("-", "")
-    }
+    private fun findPhoneNumberInMessage(t: String): String? =
+        CommandTextParser.findPhoneNumberInMessage(t)
 
     private suspend fun lookupRecipients(nameQuery: String): List<Pair<String, String>> {
         if (!hasPermission(Manifest.permission.READ_CONTACTS)) return emptyList()
@@ -1025,19 +985,8 @@ class PhoneCommandProcessor(private val context: Context) {
         return emptyList()
     }
 
-    private fun extractRecipientName(t: String): String {
-        var s = t
-        val koIdx = s.indexOf(" को ")
-        if (koIdx >= 0) s = s.substring(0, koIdx)
-        val remove = listOf(
-            "पूजा", "pooja", "मेरी", "मेरे", "मेरा", "मुझे", "जरा", "please", "प्लीज़",
-            "फोन", "phone", "कॉल", "call", "डायल", "dial", "लगाओ", "लगा", "करो", "कर", "दो",
-            "मैसेज", "मेसेज", "message", "sms", "whatsapp", "व्हाट्सएप", "वाट्सएप", "भेजो", "भेज",
-            "पर", "पे", "को", "कि", "that", "लिखो", "draft", "open", "खोलो"
-        )
-        for (word in remove) s = s.replace(word, " ")
-        return s.replace(Regex("\\s+"), " ").trim()
-    }
+    private fun extractRecipientName(t: String): String =
+        CommandTextParser.extractRecipientName(t)
 
     private suspend fun handleCall(t: String): CommandOutcome {
         val name = extractRecipientName(t)
@@ -1278,7 +1227,7 @@ class PhoneCommandProcessor(private val context: Context) {
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, time.hour)
             putExtra(AlarmClock.EXTRA_MINUTES, time.minute)
-            putExtra(AlarmClock.EXTRA_MESSAGE, "POOJA AI Alarm")
+            putExtra(AlarmClock.EXTRA_MESSAGE, "DREAM AI Alarm")
             putExtra(AlarmClock.EXTRA_SKIP_UI, true)
         }
         val ok = launch(intent)
@@ -1309,7 +1258,7 @@ class PhoneCommandProcessor(private val context: Context) {
         if (seconds > 23 * 3600L) return CommandOutcome.Reply("टाइमर 23 घंटे से कम रखें।")
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             putExtra(AlarmClock.EXTRA_LENGTH, seconds.toInt())
-            putExtra(AlarmClock.EXTRA_MESSAGE, "POOJA AI Timer")
+            putExtra(AlarmClock.EXTRA_MESSAGE, "DREAM AI Timer")
             putExtra(AlarmClock.EXTRA_SKIP_UI, true)
         }
         val ok = launch(intent)
@@ -1351,7 +1300,7 @@ class PhoneCommandProcessor(private val context: Context) {
                 putExtra(CalendarContract.Events.TITLE, title)
                 putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, cal.timeInMillis)
                 putExtra(CalendarContract.EXTRA_EVENT_END_TIME, cal.timeInMillis + 30 * 60 * 1000L)
-                putExtra(CalendarContract.Events.DESCRIPTION, "POOJA AI Reminder")
+                putExtra(CalendarContract.Events.DESCRIPTION, "DREAM AI Reminder")
             }
             launch(intent)
         }
@@ -1393,7 +1342,7 @@ class PhoneCommandProcessor(private val context: Context) {
             putExtra(CalendarContract.Events.TITLE, title)
             putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin)
             putExtra(CalendarContract.EXTRA_EVENT_END_TIME, begin + 60 * 60 * 1000L)
-            putExtra(CalendarContract.Events.DESCRIPTION, "Created by POOJA AI")
+            putExtra(CalendarContract.Events.DESCRIPTION, "Created by DREAM AI")
         }
         val ok = launch(intent)
         val fmt = SimpleDateFormat("d MMM, h:mm a", Locale.US)

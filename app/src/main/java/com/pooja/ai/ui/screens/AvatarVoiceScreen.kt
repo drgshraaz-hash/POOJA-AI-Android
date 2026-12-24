@@ -211,7 +211,10 @@ fun AvatarVoiceScreen(
         ttsRate = state.ttsRate,
         ttsRangeStart = state.ttsRangeStart,
         ttsRangeEnd = state.ttsRangeEnd,
-        expression = state.expression
+        expression = state.expression,
+        ttsAmplitude = state.ttsAmplitude,
+        ttsAmplitudeSeq = state.ttsAmplitudeSeq,
+        ttsAudioMode = state.ttsAudioMode
     )
 
     // If the 3D renderer never reports ready (or error) in time, fall back to 2D.
@@ -342,7 +345,13 @@ fun AvatarVoiceScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                AvatarStatusChip(mode = state.mode, paused = state.isPaused, micGranted = micGranted, palette = palette)
+                AvatarStatusChip(
+                    mode = state.mode,
+                    paused = state.isPaused,
+                    micGranted = micGranted,
+                    listeningNow = state.isListeningNow,
+                    palette = palette
+                )
                 if (state.serviceActive) {
                     Row(
                         modifier = Modifier
@@ -404,7 +413,7 @@ fun AvatarVoiceScreen(
                     else -> ConversationCaption(
                         replyText = state.replyText,
                         userText = state.userText,
-                        statusText = state.statusText,
+                        statusText = state.statusForUi(),
                         palette = palette
                     )
                 }
@@ -422,11 +431,20 @@ fun AvatarVoiceScreen(
                     onSettingsClick = onOpenSettings
                 )
 
+                Spacer(Modifier.height(5.dp))
+                Box(
+                    modifier = Modifier
+                        .width(38.dp)
+                        .height(1.dp)
+                        .background(palette.onBackdropMuted.copy(alpha = 0.35f))
+                )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "AI साथी • असली इंसान नहीं • ज़रूरी काम जाँच-परखकर करें",
-                    color = palette.onBackdropMuted.copy(alpha = 0.85f),
-                    fontSize = 8.sp,
+                    text = "Tannu & Tanvi Lights Studio",
+                    color = palette.onBackdrop.copy(alpha = 0.74f),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.3.sp,
                     textAlign = TextAlign.Center,
                     maxLines = 1
                 )
@@ -608,6 +626,7 @@ private fun AvatarStatusChip(
     mode: AssistantMode,
     paused: Boolean,
     micGranted: Boolean,
+    listeningNow: Boolean,
     palette: AvatarPalette
 ) {
     val label: String
@@ -625,9 +644,14 @@ private fun AvatarStatusChip(
             icon = Icons.Default.MicOff
         }
         mode == AssistantMode.LISTENING || mode == AssistantMode.WAKE_WORD -> {
-            label = if (mode == AssistantMode.WAKE_WORD) "Wake Word का इंतज़ार" else "सुन रही हूँ"
-            color = NeonGreen
-            icon = Icons.Default.Hearing
+            // "Hey Durgesh" only while real recognition is active; otherwise idle greeting.
+            label = if (mode == AssistantMode.LISTENING && listeningNow) {
+                "Hey Durgesh"
+            } else {
+                "Hello Durgesh"
+            }
+            color = if (mode == AssistantMode.LISTENING && listeningNow) NeonGreen else NeonBlue
+            icon = if (mode == AssistantMode.LISTENING && listeningNow) Icons.Default.Hearing else Icons.Default.AutoAwesome
         }
         mode == AssistantMode.SPEAKING -> {
             label = "बोल रही हूँ"
@@ -645,7 +669,7 @@ private fun AvatarStatusChip(
             icon = Icons.Default.ErrorOutline
         }
         else -> {
-            label = "तैयार हूँ"
+            label = "Hello Durgesh"
             color = NeonBlue
             icon = Icons.Default.AutoAwesome
         }

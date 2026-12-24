@@ -25,7 +25,7 @@ class PersonalityTest {
             assertTrue(personality.title.isNotBlank())
             assertTrue(personality.shortDescription.isNotBlank())
             assertTrue(personality.systemPrompt.isNotBlank())
-            assertTrue(personality.systemPrompt.contains("पूजा"))
+            assertTrue(personality.systemPrompt.contains("DREAM AI"))
             assertTrue(personality.systemPrompt.contains("AI"))
         }
     }

@@ -1,8 +1,8 @@
-# POOJA AI — Android Voice & Chat Assistant
+# DREAM AI — Android Voice & Chat Assistant
 
-POOJA AI is an offline-first Android voice assistant and AI chat app built with Kotlin, Jetpack Compose, Room, a foreground speech service, and a bundled Three.js 3D avatar rendered in a local WebView.
+DREAM AI is an offline-first Android voice assistant and AI chat app built with Kotlin, Jetpack Compose, Room, a foreground speech service, and a bundled Three.js 3D avatar rendered in a local WebView. The visible app brand is DREAM AI; internal package IDs (`com.pooja.ai`), database identifiers and the bundled `pooja_avatar.glb` asset path are kept unchanged for upgrade compatibility.
 
-Current app version: **5.1.0 (Phase 3 — Adaptive 3D Avatar & Voice Upgrade)**
+Current app version: **5.2.0 (DREAM AI rebrand, attachment pipeline fix & Phase 3 voice fixes)**
 
 - Repository: <https://github.com/drgshraaz-hash/POOJA-AI-Android>
 - Releases / APK downloads: <https://github.com/drgshraaz-hash/POOJA-AI-Android/releases>
@@ -12,16 +12,16 @@ Current app version: **5.1.0 (Phase 3 — Adaptive 3D Avatar & Voice Upgrade)**
 ### AI chat and voice assistant
 - Google Gemini, DeepSeek, and a custom OpenAI-compatible provider, with Auto Mode fallback routing or an explicitly selected provider.
 - Streaming replies with Stop / Regenerate, Markdown and code-block rendering, conversation search / rename / delete, message edit / copy, and shared voice + text history.
-- Image and PDF input with Gemini, real web-search context, memory, and a local document scanner (Camera / Gallery import, crop, grayscale / B&W filters, multi-page PDF export).
-- Hands-free wake words ("Hey POOJA" / "सुनो पूजा"), continuous conversation, barge-in, and a microphone foreground service.
+- Image and PDF input with Gemini (multi-select gallery / camera capture, image preview / replace / remove, safe on-device resize + EXIF orientation + JPEG re-encode, 8 MB PDF limit, upload progress / honest errors, retry-safe restoration on failure), real web-search context, memory, and a local document scanner (Camera / Gallery import, crop, grayscale / B&W filters, multi-page PDF export).
+- Hands-free wake words ("Hey DREAM" / "सुनो ड्रीम"; legacy "Hey POOJA" / "सुनो पूजा" remain supported), continuous conversation, barge-in, and a microphone foreground service. Idle status shows "Hello Durgesh"; "Hey Durgesh" appears only while microphone recognition is actually listening.
 - Natural Hindi / Hinglish female TTS using the phone's installed Android `TextToSpeech` engine, with a real installed-voice selector in Settings and Voice Test.
 
 ### 3D avatar (Phase 3)
 - Offline bundled female GLB avatar with verified skeleton, facial morph targets, and viseme targets; no network is used by the avatar WebView.
 - Expressive 3D face and pose layer with nine expressions: `neutral`, `happy`, `shy`, `romantic`, `playful`, `laugh`, `serious`, `attentive`, `empathetic`.
 - Conversation-aware expression mapping (happy → smile, romantic → gentle / shy, funny → laugh, serious or listening → attentive, etc.).
-- Real playback-gated lip-sync: mouth visemes move only while Android `TextToSpeech` reports active speech, re-anchor on real `onRangeStart` word callbacks, and stop immediately on finish / error / interrupt. If TTS cannot start, the UI reports an error and never animates the mouth or claims speech played.
-- Lip-sync is a text/word-timing viseme schedule, not PCM audio amplitude analysis (Android TTS does not expose PCM through its public callback API).
+- Real audio-amplitude lip-sync: replies are synthesized with `TextToSpeech.synthesizeToFile` into a WAV file, decoded on-device (`WavPcm`), measured as RMS windows from the real PCM samples, and played through `AudioTrack`; the measured amplitude drives the avatar's mouth-opening envelope in sync with audible playback. If file synthesis or AudioTrack playback is unavailable, the assistant honestly falls back to normal `TextToSpeech.speak()` with text-timed visemes (reported as `tts-text-fallback`).
+- Real playback-gated lip-sync: mouth visemes move only while real synthesized audio is actually playing, re-anchor on `onRangeStart` word callbacks when available, and stop immediately on finish / error / interrupt. If TTS cannot start, the UI reports an error and never animates the mouth or claims speech played.
 
 ### Adaptive persona and tone
 - Manual Conversation Persona modes: `AUTO`, `NORMAL`, `ROMANTIC`, `PLAYFUL`, `PROFESSIONAL`.
@@ -101,7 +101,7 @@ bun run test
 
 ### Release APK
 
-The repository does not contain a release keystore or signing configuration, so local `assembleRelease` is unsigned and not attached to releases. The published releases and CI workflow distribute the debug-signed APK named `POOJA-AI.apk`.
+The repository does not contain a release keystore or signing configuration, so local `assembleRelease` is unsigned and not attached to releases. The published releases and CI workflow distribute the debug-signed APK named `POOJA-AI.apk` (existing release asset name kept for update compatibility).
 
 To create a signed release build locally, configure your own keystore outside version control (for example with `signingConfigs` reading a private `keystore.properties` ignored by Git, plus `*.jks` / `*.keystore` ignored) and run `./gradlew assembleRelease`. Never commit keys, passwords, or `keystore.properties`.
 
@@ -134,7 +134,7 @@ The app requests only permissions needed for its features, at runtime where requ
 ## Known limitations
 
 - On-device behavior (real WebView/WebGL rendering, installed TTS voice quality, runtime permission dialogs, actual call intents, torch and app launches) must be verified on a physical Android device or emulator; automated tests cannot cover hardware, installed engines, or Android system dialogs.
-- Lip-sync timing is based on real TTS start/range/done events plus a viseme schedule; it is not live PCM amplitude analysis.
+- Lip-sync uses real synthesized PCM amplitude when `synthesizeToFile` + `AudioTrack` are available on the device; engines that cannot synthesize to file fall back to text-timed visemes driven by real TTS start/range/done events. Both paths only animate during real playback events.
 - Android TTS voice metadata varies by engine and does not reliably expose gender, so default Indian-female selection uses locale/name heuristics while the Settings voice selector lists real installed voices.
 - Starting the `CALL_PHONE` permission activity from a background service can be limited by Android 10+ background-activity-launch restrictions; the flow times out and falls back to opening the dialer without claiming the call was placed.
 - Some system actions (e.g., toggling certain settings or direct caller flows) depend on OEM restrictions and installed default apps.

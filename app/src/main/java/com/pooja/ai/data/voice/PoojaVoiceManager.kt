@@ -1,16 +1,25 @@
 package com.pooja.ai.data.voice
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.min
 
 /**
- * Receives real Android TextToSpeech playback events. All callbacks are delivered
- * on the main thread and only for the currently active utterance of this manager.
+ * Receives real audio playback events. All callbacks are delivered on the main
+ * thread and only for the currently active utterance of this manager.
  */
 interface VoicePlaybackListener {
     fun onSpeechStart(utteranceId: String, text: String)
@@ -18,26 +27,64 @@ interface VoicePlaybackListener {
     fun onSpeechDone(utteranceId: String)
     fun onSpeechError(utteranceId: String)
     fun onSpeechStop(utteranceId: String?)
+
+    /** Audio source actually playing: "pcm-amplitude" or "tts-text-fallback". */
+    fun onSpeechMode(utteranceId: String, mode: String) {}
+
+    /** Measured RMS amplitude (0..1) from the decoded synthesized PCM audio. */
+    fun onSpeechAmplitude(utteranceId: String, amplitude: Float) {}
 }
 
+/**
+ * Hindi/Hinglish TTS with real synthesized-audio amplitude lip-sync.
+ *
+ * Path: TextToSpeech.synthesizeToFile() -> decode WAV/PCM -> compute RMS
+ * envelope from the actual samples -> play through AudioTrack -> emit
+ * amplitude updates aligned with AudioTrack.getPlaybackHeadPosition().
+ *
+ * If an engine cannot synthesize to a WAV file (or playback cannot start),
+ * the manager falls back to the normal TextToSpeech.speak() engine and reports
+ * "tts-text-fallback", so the avatar uses its text schedule while still only
+ * animating during real TTS playback events. Failures are never hidden as
+ * successful speech.
+ */
 class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) -> Unit) {
+
+    companion object {
+        const val AUDIO_MODE_PCM = "pcm-amplitude"
+        const val AUDIO_MODE_TEXT = "tts-text-fallback"
+        private const val SYNTH_TIMEOUT_MS = 9000L
+        private const val AMPLITUDE_WINDOW_MS = 40
+    }
 
     /** A real TextToSpeech voice exposed by the device engine for selection. */
     data class VoiceOption(val name: String, val label: String)
 
+    private val appContext = context.applicationContext
     private var tts: TextToSpeech? = null
     private var gender: String = "female"
     private var speechRate: Float = 1.0f
     private var pitch: Float = 1.0f
     private var preferredVoiceName: String = ""
+    @Volatile
     private var currentUtteranceId: String? = null
+    @Volatile
+    private var currentKind: Int = KIND_NONE
+    private var currentStarted: Boolean = false
     private var spokenText: String = ""
     private var onDoneCallback: (() -> Unit)? = null
+    private var synthFile: File? = null
+    private var synthTimeout: Runnable? = null
+    @Volatile
+    private var activeTrack: AudioTrack? = null
+    private val playbackToken = AtomicInteger(0)
+    private val trackLock = Any()
+    private val playbackExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
-     * Optional observer for real TTS playback events (used by the assistant service
-     * to drive the 3D avatar lip-sync). Set/cleared on the main thread.
+     * Optional observer for real audio playback events (used by the assistant
+     * service to drive the 3D avatar lip-sync). Set/cleared on the main thread.
      */
     var playbackListener: VoicePlaybackListener? = null
 
@@ -49,7 +96,7 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
         private set
 
     init {
-        tts = TextToSpeech(context) { status ->
+        tts = TextToSpeech(appContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val hindiLocale = Locale("hi", "IN")
                 val result = tts?.setLanguage(hindiLocale)
@@ -61,52 +108,28 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
                 tts?.setPitch(pitch)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
-                        mainHandler.post {
-                            if (utteranceId != null && utteranceId == currentUtteranceId) {
-                                playbackListener?.onSpeechStart(utteranceId, spokenText)
-                            }
-                        }
+                        mainHandler.post { handleTtsStart(utteranceId) }
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        mainHandler.post {
-                            if (utteranceId != null && utteranceId == currentUtteranceId) {
-                                val callback = onDoneCallback
-                                onDoneCallback = null
-                                currentUtteranceId = null
-                                playbackListener?.onSpeechDone(utteranceId)
-                                callback?.invoke()
-                            }
-                        }
+                        mainHandler.post { handleTtsDone(utteranceId) }
                     }
 
                     override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                        mainHandler.post {
-                            if (utteranceId != null && utteranceId == currentUtteranceId) {
-                                val callback = onDoneCallback
-                                onDoneCallback = null
-                                currentUtteranceId = null
-                                playbackListener?.onSpeechStop(utteranceId)
-                                callback?.invoke()
-                            }
-                        }
+                        mainHandler.post { handleTtsStop(utteranceId) }
                     }
 
                     override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
-                        mainHandler.post {
-                            if (utteranceId != null && utteranceId == currentUtteranceId) {
-                                playbackListener?.onSpeechRange(utteranceId, start, end)
-                            }
-                        }
+                        mainHandler.post { handleTtsRange(utteranceId, start, end) }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        handleSpeechError(utteranceId)
+                        mainHandler.post { handleTtsError(utteranceId) }
                     }
 
                     override fun onError(utteranceId: String?, errorCode: Int) {
-                        handleSpeechError(utteranceId)
+                        mainHandler.post { handleTtsError(utteranceId) }
                     }
                 })
                 isInitialized = true
@@ -118,14 +141,340 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
         }
     }
 
-    private fun handleSpeechError(utteranceId: String?) {
+    private fun synthId(utteranceId: String): String = "${utteranceId}_synth"
+
+    private fun isCurrent(id: String?): Boolean =
+        id != null && id == currentUtteranceId
+
+    private fun isPlaybackCurrent(id: String, token: Int): Boolean =
+        token == playbackToken.get() && currentUtteranceId == id && currentKind == KIND_PCM
+
+    private fun handleTtsStart(utteranceId: String?) {
+        if (utteranceId == null) return
+        if (isCurrent(utteranceId) && currentKind == KIND_TTS) {
+            currentStarted = true
+            playbackListener?.onSpeechStart(utteranceId, spokenText)
+        }
+    }
+
+    private fun handleTtsDone(utteranceId: String?) {
+        if (utteranceId == null) return
+        val current = currentUtteranceId ?: return
+        if (utteranceId == synthId(current)) {
+            if (currentKind == KIND_SYNTH) {
+                cancelSynthTimeout()
+                startPcmPlayback(current)
+            }
+            return
+        }
+        if (utteranceId == current && currentKind == KIND_TTS) {
+            finishCurrent(notifyDone = true)
+        }
+    }
+
+    private fun handleTtsStop(utteranceId: String?) {
+        if (utteranceId == null) return
+        val current = currentUtteranceId ?: return
+        if (utteranceId == synthId(current)) {
+            // The engine aborted synthesis without a usable file: speak normally.
+            if (currentKind == KIND_SYNTH) {
+                cancelSynthTimeout()
+                fallbackToTextTts(current)
+            }
+            return
+        }
+        if (utteranceId == current && currentKind == KIND_TTS) {
+            finishCurrent(notifyDone = false)
+        }
+    }
+
+    private fun handleTtsRange(utteranceId: String?, start: Int, end: Int) {
+        if (utteranceId == null) return
+        if (isCurrent(utteranceId) && currentKind == KIND_TTS && currentStarted) {
+            playbackListener?.onSpeechRange(utteranceId, start, end)
+        }
+    }
+
+    private fun handleTtsError(utteranceId: String?) {
+        if (utteranceId == null) return
+        val current = currentUtteranceId ?: return
+        if (utteranceId == synthId(current)) {
+            if (currentKind == KIND_SYNTH) {
+                cancelSynthTimeout()
+                fallbackToTextTts(current)
+            }
+            return
+        }
+        if (utteranceId == current && currentKind == KIND_TTS) {
+            finishCurrent(error = true)
+        }
+    }
+
+    private fun cancelSynthTimeout() {
+        synthTimeout?.let { mainHandler.removeCallbacks(it) }
+        synthTimeout = null
+    }
+
+    private fun deleteSynthFile() {
+        try { synthFile?.delete() } catch (e: Exception) {}
+        synthFile = null
+    }
+
+    /** Stops active AudioTrack playback (owned/released by the playback thread). */
+    private fun stopActiveTrack() {
+        synchronized(trackLock) {
+            playbackToken.incrementAndGet()
+            val track = activeTrack
+            if (track != null) {
+                try { track.pause() } catch (e: Exception) {}
+                try { track.flush() } catch (e: Exception) {}
+            }
+        }
+    }
+
+    private fun finishCurrent(notifyDone: Boolean = false, error: Boolean = false) {
+        val id = currentUtteranceId ?: return
+        val started = currentStarted
+        val callback = onDoneCallback
+        cancelSynthTimeout()
+        currentUtteranceId = null
+        currentKind = KIND_NONE
+        currentStarted = false
+        onDoneCallback = null
+        deleteSynthFile()
+        when {
+            error -> playbackListener?.onSpeechError(id)
+            notifyDone -> playbackListener?.onSpeechDone(id)
+            started -> playbackListener?.onSpeechStop(id)
+        }
+        callback?.invoke()
+    }
+
+    private fun stopInternal() {
+        val previous = currentUtteranceId
+        cancelSynthTimeout()
+        stopActiveTrack()
+        currentUtteranceId = null
+        currentKind = KIND_NONE
+        currentStarted = false
+        onDoneCallback = null
+        deleteSynthFile()
+        try { tts?.stop() } catch (e: Exception) {}
+        if (previous != null) playbackListener?.onSpeechStop(previous)
+    }
+
+    private fun startPcmPlayback(id: String) {
+        if (!isCurrent(id) || currentKind != KIND_SYNTH) return
+        val file = synthFile ?: run {
+            fallbackToTextTts(id)
+            return
+        }
+        synthFile = null
+        cancelSynthTimeout()
+        currentKind = KIND_PCM
+        val token = playbackToken.get()
+        val text = spokenText
+        try {
+            playbackExecutor.execute {
+                val decoded = try {
+                    val bytes = file.readBytes()
+                    WavPcm.parse(bytes)
+                } catch (e: Exception) {
+                    null
+                } finally {
+                    try { file.delete() } catch (e: Exception) {}
+                }
+                if (decoded == null || decoded.frameCount <= 0) {
+                    mainHandler.post { handlePcmUnavailable(id, token, text) }
+                    return@execute
+                }
+                val envelope = WavPcm.rmsEnvelope(decoded, AMPLITUDE_WINDOW_MS)
+                val windowFrames = maxOf(1, decoded.sampleRate * AMPLITUDE_WINDOW_MS / 1000)
+                playDecoded(id, token, text, decoded, envelope, windowFrames)
+            }
+        } catch (e: Exception) {
+            handlePcmUnavailable(id, token, text)
+        }
+    }
+
+    private fun handlePcmUnavailable(id: String, token: Int, text: String) {
+        if (!isCurrent(id) || token != playbackToken.get() || currentKind != KIND_PCM) return
+        if (currentStarted) {
+            finishCurrent(error = true)
+        } else {
+            currentKind = KIND_SYNTH
+            spokenText = text
+            fallbackToTextTts(id)
+        }
+    }
+
+    /** Honest fallback: normal Android TTS with text-schedule lip-sync gating. */
+    private fun fallbackToTextTts(id: String) {
+        if (!isCurrent(id)) return
+        cancelSynthTimeout()
+        deleteSynthFile()
+        if (!isInitialized || tts == null) {
+            finishCurrent(error = true)
+            return
+        }
+        currentKind = KIND_TTS
+        currentStarted = false
+        playbackListener?.onSpeechMode(id, AUDIO_MODE_TEXT)
+        val result = try {
+            tts?.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, id)
+        } catch (e: Exception) {
+            TextToSpeech.ERROR
+        }
+        if (result != TextToSpeech.SUCCESS) {
+            finishCurrent(error = true)
+        }
+    }
+
+    private fun playDecoded(
+        id: String,
+        token: Int,
+        text: String,
+        decoded: WavPcm.DecodedPcm,
+        envelope: FloatArray,
+        windowFrames: Int
+    ) {
+        if (!isPlaybackCurrent(id, token)) return
+        val minBuffer = try {
+            AudioTrack.getMinBufferSize(
+                decoded.sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+        } catch (e: Exception) {
+            AudioTrack.ERROR
+        }
+        if (minBuffer <= 0) {
+            mainHandler.post { handlePcmUnavailable(id, token, text) }
+            return
+        }
+        val track = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(decoded.sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(maxOf(minBuffer, 4096))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } catch (e: Exception) {
+            null
+        }
+        if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
+            try { track?.release() } catch (e: Exception) {}
+            mainHandler.post { handlePcmUnavailable(id, token, text) }
+            return
+        }
+
+        val playOk = synchronized(trackLock) {
+            if (!isPlaybackCurrent(id, token)) {
+                false
+            } else {
+                activeTrack = track
+                try {
+                    track.play()
+                    true
+                } catch (e: Exception) {
+                    false
+                }
+            }
+        }
+        if (!playOk) {
+            synchronized(trackLock) { if (activeTrack === track) activeTrack = null }
+            try { track.release() } catch (e: Exception) {}
+            mainHandler.post { handlePcmUnavailable(id, token, text) }
+            return
+        }
+
+        // Real playback has started (AudioTrack.play succeeded): notify UI/avatar.
         mainHandler.post {
-            if (utteranceId != null && utteranceId == currentUtteranceId) {
-                val callback = onDoneCallback
-                onDoneCallback = null
-                currentUtteranceId = null
-                playbackListener?.onSpeechError(utteranceId)
-                callback?.invoke()
+            if (token == playbackToken.get() && currentUtteranceId == id && currentKind == KIND_PCM) {
+                currentStarted = true
+                playbackListener?.onSpeechMode(id, AUDIO_MODE_PCM)
+                playbackListener?.onSpeechStart(id, text)
+            }
+        }
+
+        val pcm = decoded.pcm16
+        var offset = 0
+        var lastEnvIndex = -1
+        var completed = false
+        var failed = false
+        val startElapsed = SystemClock.elapsedRealtime()
+        val maxDurationMs = decoded.durationMs + 5000L
+        try {
+            while (isPlaybackCurrent(id, token)) {
+                if (offset < pcm.size) {
+                    val toWrite = min(4096, pcm.size - offset)
+                    val written = try {
+                        track.write(pcm, offset, toWrite, AudioTrack.WRITE_NON_BLOCKING)
+                    } catch (e: Exception) {
+                        AudioTrack.ERROR
+                    }
+                    if (written > 0) {
+                        offset += written
+                    } else if (written < 0) {
+                        failed = true
+                        break
+                    }
+                }
+                val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                if (head >= 0 && envelope.isNotEmpty()) {
+                    val envIndex = min((head / windowFrames).toInt(), envelope.lastIndex)
+                    if (envIndex != lastEnvIndex) {
+                        lastEnvIndex = envIndex
+                        val amplitude = envelope[envIndex]
+                        mainHandler.post {
+                            if (isPlaybackCurrent(id, token) && currentStarted) {
+                                playbackListener?.onSpeechAmplitude(id, amplitude)
+                            }
+                        }
+                    }
+                }
+                if (offset >= pcm.size && head >= decoded.frameCount.toLong()) {
+                    completed = true
+                    break
+                }
+                if (SystemClock.elapsedRealtime() - startElapsed > maxDurationMs) {
+                    failed = true
+                    break
+                }
+                try {
+                    Thread.sleep(18)
+                } catch (e: InterruptedException) {
+                    failed = true
+                    break
+                }
+            }
+        } finally {
+            synchronized(trackLock) {
+                if (activeTrack === track) activeTrack = null
+            }
+            try { track.pause() } catch (e: Exception) {}
+            try { track.flush() } catch (e: Exception) {}
+            try { track.release() } catch (e: Exception) {}
+        }
+
+        if (completed) {
+            mainHandler.post {
+                if (isPlaybackCurrent(id, token)) finishCurrent(notifyDone = true)
+            }
+        } else if (failed) {
+            mainHandler.post {
+                if (isPlaybackCurrent(id, token)) finishCurrent(error = true)
             }
         }
     }
@@ -235,9 +584,9 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
             ).firstOrNull()
 
             if (preferred != null) {
+                // setVoice also applies the voice's locale; calling setLanguage
+                // afterwards can reset the selected voice to the engine default.
                 tts?.voice = preferred
-                // Keep engine language aligned with the chosen voice locale.
-                tts?.language = preferred.locale
             }
         } catch (e: Exception) {
             // Fallback to default voice if voice selection fails
@@ -249,51 +598,49 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
             onDone?.invoke()
             return
         }
-        if (!isInitialized) {
+        if (!isInitialized || tts == null) {
             // Never pretend speech played: surface a real TTS failure and let the
             // assistant show an honest error instead of silently continuing.
             val errorId = "pooja_tts_unavailable_${System.nanoTime()}"
-            currentUtteranceId = null
-            spokenText = ""
             playbackListener?.onSpeechError(errorId)
             onDone?.invoke()
             return
         }
-        // Any previous utterance is flushed by QUEUE_FLUSH: inform observers first
-        // so the UI never keeps animating to stale speech.
-        val previous = currentUtteranceId
-        if (previous != null) {
-            onDoneCallback = null
-            playbackListener?.onSpeechStop(previous)
-        }
+        stopInternal()
+
         val id = "pooja_tts_${System.nanoTime()}"
         currentUtteranceId = id
+        currentKind = KIND_SYNTH
+        currentStarted = false
         spokenText = text
         onDoneCallback = onDone
+
+        val file = File(appContext.cacheDir, "dream_tts_$id.wav")
+        synthFile = file
         val result = try {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            tts?.synthesizeToFile(text, Bundle(), file, synthId(id))
         } catch (e: Exception) {
             TextToSpeech.ERROR
         }
         if (result != TextToSpeech.SUCCESS) {
-            val callback = onDoneCallback
-            onDoneCallback = null
-            currentUtteranceId = null
-            playbackListener?.onSpeechError(id)
-            callback?.invoke()
+            deleteSynthFile()
+            currentKind = KIND_SYNTH
+            fallbackToTextTts(id)
+            return
         }
+        val timeout = Runnable {
+            if (isCurrent(id) && currentKind == KIND_SYNTH) {
+                cancelSynthTimeout()
+                deleteSynthFile()
+                fallbackToTextTts(id)
+            }
+        }
+        synthTimeout = timeout
+        mainHandler.postDelayed(timeout, SYNTH_TIMEOUT_MS)
     }
 
     fun stop() {
-        val previous = currentUtteranceId
-        currentUtteranceId = null
-        onDoneCallback = null
-        try {
-            tts?.stop()
-        } catch (e: Exception) {
-            // TTS engine may already be gone.
-        }
-        if (previous != null) playbackListener?.onSpeechStop(previous)
+        stopInternal()
     }
 
     fun setSpeechRate(rate: Float) {
@@ -307,9 +654,14 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
     }
 
     fun shutdown() {
+        cancelSynthTimeout()
         val previous = currentUtteranceId
+        stopActiveTrack()
         currentUtteranceId = null
+        currentKind = KIND_NONE
+        currentStarted = false
         onDoneCallback = null
+        deleteSynthFile()
         if (previous != null) playbackListener?.onSpeechStop(previous)
         playbackListener = null
         try {
@@ -318,5 +670,11 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
         } catch (e: Exception) {
             // Ignore shutdown errors from a dead engine.
         }
+        try { playbackExecutor.shutdownNow() } catch (e: Exception) {}
     }
 }
+
+private const val KIND_NONE = 0
+private const val KIND_SYNTH = 1
+private const val KIND_PCM = 2
+private const val KIND_TTS = 3

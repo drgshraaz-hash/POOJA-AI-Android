@@ -136,7 +136,10 @@ class TtsPlaybackStateTest {
         ttsRate = PoojaAssistantState.ttsRate,
         ttsRangeStart = PoojaAssistantState.ttsRangeStart,
         ttsRangeEnd = PoojaAssistantState.ttsRangeEnd,
-        expression = PoojaAssistantState.expression
+        expression = PoojaAssistantState.expression,
+        ttsAmplitude = PoojaAssistantState.ttsAmplitude,
+        ttsAmplitudeSeq = PoojaAssistantState.ttsAmplitudeSeq,
+        ttsAudioMode = PoojaAssistantState.ttsAudioMode
     )
 
     @Test
@@ -151,13 +154,13 @@ class TtsPlaybackStateTest {
         assertFalse(runtimeSnapshot().ttsActive)
         assertFalse(PoojaAssistantState.ttsActive)
 
-        PoojaAssistantState.onTtsStart("नमस्ते, मैं पूजा हूँ।", 1.0f)
+        PoojaAssistantState.onTtsStart("नमस्ते, मैं DREAM AI हूँ।", 1.0f)
         var snap = runtimeSnapshot()
         assertTrue(snap.ttsActive)
         assertEquals("speaking", snap.mode)
         assertEquals(baseSession + 1, snap.ttsSession)
         assertEquals(baseSeq + 1, snap.ttsSeq)
-        assertEquals("नमस्ते, मैं पूजा हूँ।", snap.ttsText)
+        assertEquals("नमस्ते, मैं DREAM AI हूँ।", snap.ttsText)
         assertEquals(0, snap.ttsRangeStart)
 
         PoojaAssistantState.onTtsRange(8, 13)
@@ -219,6 +222,28 @@ class TtsPlaybackStateTest {
         assertEquals(0, PoojaAssistantState.ttsRangeStart)
         assertEquals(0, PoojaAssistantState.ttsRangeEnd)
         assertEquals("neutral", PoojaAssistantState.expression)
+    }
+
+    @Test
+    fun pcmAmplitudeFlowsThroughRuntimeSnapshotAndResetsOnFinish() {
+        PoojaAssistantState.onTtsFinished()
+        PoojaAssistantState.onTtsMode("pcm-amplitude")
+        PoojaAssistantState.onTtsStart("नमस्ते", 1.0f)
+        PoojaAssistantState.onTtsAmplitude(0.3f)
+        var snap = runtimeSnapshot()
+        assertEquals("pcm-amplitude", snap.ttsAudioMode)
+        assertEquals(0.3f, snap.ttsAmplitude, 0.0001f)
+        val ampSeq = snap.ttsAmplitudeSeq
+        PoojaAssistantState.onTtsAmplitude(0.6f)
+        snap = runtimeSnapshot()
+        assertEquals(0.6f, snap.ttsAmplitude, 0.0001f)
+        assertTrue(snap.ttsAmplitudeSeq > ampSeq)
+
+        PoojaAssistantState.onTtsFinished()
+        snap = runtimeSnapshot()
+        assertEquals(0f, snap.ttsAmplitude, 0.0001f)
+        assertEquals("idle", snap.ttsAudioMode)
+        assertFalse(snap.ttsActive)
     }
 
     @Test

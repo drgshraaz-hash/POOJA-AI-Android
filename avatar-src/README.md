@@ -1,7 +1,7 @@
-# POOJA AI — 3D Avatar Web Layer
+# DREAM AI — 3D Avatar Web Layer
 
 Offline Three.js renderer that powers the full-screen 3D female avatar on the
-Voice tab of POOJA AI Android. It runs inside a local `WebView` served by
+Voice tab of DREAM AI Android. It runs inside a local `WebView` served by
 `WebViewAssetLoader` (`https://appassets.androidplatform.net/assets/avatar/`).
 No network access is used at runtime.
 
@@ -13,7 +13,7 @@ No network access is used at runtime.
 | `src/rig.js` | Pure rig inventory: maps verified GLB bone/morph names to animator roles and reports missing controls/limitations honestly. |
 | `src/procedural.js` | Pure (DOM-free) procedural animation controller: breathing, blink, gaze, state moods, listening/thinking/speaking/error motion, speech-gated mouth. |
 | `src/quality.js` | Pure adaptive quality presets, DPR budget, FPS-window degradation and low-memory trim logic. |
-| `src/lipsync.js` | Pure (DOM-free) Hindi/Hinglish/Latin viseme schedule + `VisemeTrack` used for TTS lip-sync. |
+| `src/lipsync.js` | Pure (DOM-free) Hindi/Hinglish/Latin viseme schedule + `VisemeTrack` + deterministic real PCM amplitude-to-envelope mapping. |
 | `test/lipsync.test.mjs` | Bun unit tests for phoneme mapping, schedule timing, re-anchoring and sustain behaviour. |
 | `test/procedural.test.mjs` | Bun unit tests for all five states, smooth transitions, breathing, blink, gaze, nods, speech gating and intensity. |
 | `test/quality.test.mjs` | Bun unit tests for presets, DPR floors, adaptive degradation limits and memory trims. |
@@ -50,9 +50,12 @@ committed assets.
 
 - `setState(state)` — `idle | listening | thinking | speaking | error`
 - `setExpression(expression)` — one of `neutral | happy | shy | romantic | playful | laugh | serious | attentive | empathetic` (Phase 3 expression layer; drives verified face morphs and head/neck poses)
-- `setSpeech({ active, session, seq, text, rate, rangeStart, rangeEnd })` — real
-  TTS playback snapshot. `session` changes on every TTS `onStart`; `seq` changes
-  on `onRangeStart`/`onDone`/`onError`/`onStop`.
+- `setSpeech({ active, session, seq, text, rate, rangeStart, rangeEnd, amplitude, amplitudeSeq, audioMode })` — real
+  TTS playback snapshot. `session` changes on every real playback start; `seq` changes
+  on `onRangeStart`/`onMode`/`onDone`/`onError`/`onStop`. When `audioMode` is
+  `pcm-amplitude`, `amplitude` is the measured RMS (0..1) of the synthesized PCM
+  audio currently playing and drives the mouth-opening envelope; `amplitudeSeq`
+  de-duplicates repeated snapshots. `tts-text-fallback` keeps text-timed visemes.
 - `setConfig({ intensity, voiceSync, backgroundFx })` — live settings
   (`backgroundFx` is rendered by Compose behind the transparent WebView).
 - `setPaused(boolean)` — pause/resume the render loop (lifecycle, tab hidden).
@@ -94,25 +97,32 @@ applied only to controls discovered at load time; the GLB is never modified:
   controls un-driven (no fake deformation). Missing core skeleton bones fail
   over to the 2D orb with a clear error.
 
-## Lip-sync behaviour (honest scope)
+## Lip-sync behaviour (real PCM amplitude + honest fallback)
 
-Android `TextToSpeech.speak()` does not expose PCM/amplitude in its public
-callback API. To keep the existing Hindi female TTS engine untouched, lip-sync
-is driven by:
+To drive lip-sync from the actual voice audio rather than only text timing,
+`PoojaVoiceManager` synthesizes each reply with `TextToSpeech.synthesizeToFile`
+and plays the decoded PCM through `AudioTrack`:
 
-1. **Real playback gating** — `UtteranceProgressListener.onStart` starts the
-   speaking session; `onDone`/`onError`/`onStop` stop it immediately. If TTS
-   never starts, the mouth never moves, regardless of `AssistantMode`.
-2. **Real word timing** — `onRangeStart` offsets re-anchor the viseme cursor to
-   the word actually being spoken.
-3. **Phoneme/viseme schedule** — the spoken text is mapped to Oculus/ARKit
-   viseme morph targets (`viseme_aa`, `viseme_PP`, `jawOpen`, `mouthFunnel`, …)
-   with co-articulation blending and smooth per-frame lerp.
-4. **Sustained tail** — if TTS audio outlasts the estimated text duration, a
-   gentle articulation cycle keeps running until `onDone` arrives.
+1. **Real audio analysis** — `WavPcm` decodes the synthesized WAV (8/16/24/32-bit
+   PCM, float32, extensible format, stereo downmix), computes normalized RMS
+   over 40 ms windows from the real samples, and the playback thread emits the
+   amplitude aligned with `AudioTrack.getPlaybackHeadPosition()`.
+2. **Deterministic envelope mapping** — `amplitudeToEnvelope(rms)` in
+   `lipsync.js` uses a fixed gain/noise gate (silence → 0, loud → 1). It is never
+   random and never runs without active playback.
+3. **Real playback gating** — the avatar only animates while real audio is
+   playing; `onDone`/`onError`/`onStop`/interrupt close the mouth immediately.
+   If TTS never starts, the mouth never moves, regardless of `AssistantMode`.
+4. **Viseme shape from text** — the spoken text is mapped to Oculus/ARKit viseme
+   morph targets (`viseme_aa`, `viseme_PP`, `jawOpen`, `mouthFunnel`, …) with
+   co-articulation blending; the measured amplitude scales these shapes.
+5. **Text fallback** — if `synthesizeToFile` or `AudioTrack` fails on a device,
+   the manager falls back to normal `TextToSpeech.speak()` and reports
+   `tts-text-fallback`. The avatar then uses the text/word-timing schedule gated
+   by real `onStart` / `onRangeStart` / `onDone` callbacks (never fake amplitude).
 
-It is not PCM amplitude analysis. When the "Voice Lip-Sync" setting is off, the
-mouth stays closed while speaking and only body/facial expression animates.
+When the "Voice Lip-Sync" setting is off, the mouth stays closed while speaking
+and only body/facial expression animates.
 
 ## Avatar asset provenance & license
 

@@ -19,11 +19,11 @@ object OfflineResponder {
         }
         return when {
             listOf("नमस्ते", "नमस्कार", "hello", "हैलो", "hi ", "hey").any { t.contains(it) } ->
-                "नमस्ते! मैं पूजा हूँ। अभी इंटरनेट नहीं है, इसलिए पूरी AI बातचीत उपलब्ध नहीं है — लेकिन फोन के बहुत से काम मैं अभी भी कर सकती हूँ।"
+                "नमस्ते! मैं DREAM AI हूँ। अभी इंटरनेट नहीं है, इसलिए पूरी AI बातचीत उपलब्ध नहीं है — लेकिन फोन के बहुत से काम मैं अभी भी कर सकती हूँ।"
             t.contains("कैसी हो") || t.contains("कैसी है") || t.contains("how are you") ->
                 "मैं बिल्कुल ठीक हूँ! आप बताइए, मैं आपकी क्या मदद करूँ?"
             t.contains("कौन हो") || t.contains("तुम कौन") || t.contains("तुम्हारा नाम") || t.contains("your name") ->
-                "मैं पूजा हूँ — आपकी AI साथी। मैं इंसान नहीं, एक AI हूँ, और अभी इंटरनेट के बिना भी आपके फोन के कई काम कर सकती हूँ।"
+                "मैं DREAM AI हूँ — आपकी AI साथी। मैं इंसान नहीं, एक AI हूँ, और अभी इंटरनेट के बिना भी आपके फोन के कई काम कर सकती हूँ।"
             t.contains("क्या कर सकती") || t.contains("क्या कर सकती हो") || t.contains("help") || t.contains("मदद") ->
                 "मैं टॉर्च, आवाज़, Brightness, Music, YouTube, Apps, Settings, Alarm, Timer, Notes, Calculator, Battery, Date/Time, Calls/SMS और यादें संभाल सकती हूँ। पूरी AI बातचीत के लिए इंटरनेट चालू करें।"
             t.contains("धन्यवाद") || t.contains("शुक्रिया") || t.contains("thanks") || t.contains("thank you") ->

@@ -1,6 +1,23 @@
 # Changelog
 
-All notable changes to POOJA AI Android are documented here.
+All notable changes to DREAM AI Android are documented here.
+
+## [5.2.0] — 2026-12-25 — DREAM AI Rebrand, Attachment Pipeline Fix & Voice Status
+
+### Changed
+- Visible branding upgraded from POOJA AI to **DREAM AI** across the launcher label, Home / Voice / Chat / Settings / Avatar screens, notifications, offline replies, alarm / timer / calendar / PDF labels, avatar HTML notices and docs. Internal package `com.pooja.ai`, DB names, classes and `app/src/main/assets/avatar/pooja_avatar.glb` path are unchanged so existing data and features keep working; GLB SHA-256 stays `f36be83c196bcc35b8f05639e26d746d28b04de958980a2f11dd0e6d96598c5d`.
+- New wake phrases ("Hey DREAM" / "सुनो ड्रीम" / "ड्रीम") are recognized alongside legacy POOJA / पूजा wake phrases.
+- Voice/avatar/notification status now shows **Hello Durgesh** while idle or preparing, and **Hey Durgesh** only when `SpeechRecognizer.startListening()` has actually succeeded in LISTENING mode (`recognitionActive`) and listening is not paused. Results / errors / timeouts / cancel / pause / standby / shutdown clear the flag.
+- Footer replaced with the centered premium studio credit **Tannu & Tanvi Lights Studio** on Voice and 3D Avatar screens; AI identity, safety, privacy and terms disclosures moved/expanded into Settings → Permissions & Privacy and App Info.
+- App version bumped to **5.2.0 (versionCode 9)**.
+
+### Added / Fixed
+- Chat attachments: multi-select gallery picker, camera capture with `FileProvider` (`chat_camera`), thumbnail previews, replace/remove controls, processing/sending progress, and clear Hinglish errors.
+- On-device attachment processor: MIME sniffing/normalization, 8 MB PDF bound + `%PDF-` check, image bounds decode with `inSampleSize`, EXIF rotation correction, max 1600 px JPEG re-encode (quality 86, stripped metadata), 4 MB processed bound and safe filenames.
+- `ChatViewModel`: image/PDF-only messages send a real default inspection prompt, synchronous `isSending` duplicate-submit lock, unsupported provider (non-Gemini/Auto) and offline attachment failures refused with attachments preserved, failed uploads restore pending attachments, regenerate/edit reuse in-memory attachments or refuse instead of silently turning an image question into text-only.
+- Gemini request payload includes `inlineData` parts for every attachment plus the user text prompt; `AiPayloadBuilder` and attachment rules are covered by JVM unit tests.
+- Real PCM-amplitude lip-sync (`WavPcm.kt`, `PoojaVoiceManager.kt`, `lipsync.js`, `main.js`): replies are synthesized to a WAV file via `TextToSpeech.synthesizeToFile`, decoded on-device (PCM 8/16/24/32-bit, float32, extensible format, stereo downmix), measured as normalized RMS windows from the actual samples, and played through `AudioTrack`. The measured amplitude is streamed to the avatar as `amplitude`/`amplitudeSeq`/`audioMode` and deterministically maps to the mouth-opening envelope while the scheduled viseme shape keeps the lip shapes. If synthesis or playback fails, the manager honestly falls back to normal `TextToSpeech.speak()` and reports `tts-text-fallback`; the avatar never fabricates amplitude. Background playback threads are token-guarded so stop/shutdown cannot emit stale callbacks.
+- Launcher icon updated to DREAM AI branding (deep night gradient with stylized D and dream sparkles) while keeping the adaptive-icon mipmap contract; CI release artifact renamed to `DREAM-AI.apk`.
 
 ## [5.1.0] — 2026-12-24 — Phase 3: Adaptive 3D Avatar & Voice Upgrade
 

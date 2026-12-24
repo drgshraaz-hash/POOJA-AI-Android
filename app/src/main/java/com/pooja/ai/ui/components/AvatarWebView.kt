@@ -234,7 +234,9 @@ private fun AvatarWebViewInstance(
         runtime.ttsRate,
         runtime.ttsRangeStart,
         runtime.ttsRangeEnd,
-        runtime.expression
+        runtime.expression,
+        runtime.ttsAmplitudeSeq,
+        runtime.ttsAudioMode
     ) {
         if (!ready.value) return@LaunchedEffect
         if (paused.value) {
@@ -256,6 +258,9 @@ private fun AvatarWebViewInstance(
             append(",\"rate\":").append(String.format(Locale.US, "%.3f", runtime.ttsRate.coerceIn(0.5f, 2.0f)))
             append(",\"rangeStart\":").append(runtime.ttsRangeStart.coerceAtLeast(0))
             append(",\"rangeEnd\":").append(runtime.ttsRangeEnd.coerceAtLeast(0))
+            append(",\"amplitude\":").append(String.format(Locale.US, "%.4f", runtime.ttsAmplitude.coerceIn(0f, 1f)))
+            append(",\"amplitudeSeq\":").append(runtime.ttsAmplitudeSeq)
+            append(",\"audioMode\":").append(jsQuote(runtime.ttsAudioMode))
             append('}')
         }
         runJs("window.PoojaAvatar && PoojaAvatar.setSpeech($speechJson)")

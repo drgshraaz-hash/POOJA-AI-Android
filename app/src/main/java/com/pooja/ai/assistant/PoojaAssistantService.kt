@@ -37,7 +37,7 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * Foreground microphone service that provides hands-free "Hey POOJA / सुनो पूजा"
+ * Foreground microphone service that provides hands-free "Hey DREAM / सुनो ड्रीम"
  * wake-word detection, automatic end-of-speech detection, AI replies, TTS,
  * continuous conversation and best-effort barge-in. Listening is always visible
  * via the ongoing notification and in-app indicator, and can be paused/stopped.
@@ -58,7 +58,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
         private const val NOTIFICATION_ID = 1101
     }
 
-    private enum class NextAction { WAKE, LISTEN_CONTINUOUS, LISTEN_CONFIRM, STANDBY }
+    private enum class NextAction { WAKE, LISTEN_CONTINUOUS, LISTEN_CONFIRM, LISTEN_CHOICE, STANDBY }
 
     private lateinit var settings: SettingsRepository
     private lateinit var voice: PoojaVoiceManager
@@ -113,6 +113,14 @@ class PoojaAssistantService : Service(), RecognitionListener {
                 PoojaAssistantState.onTtsRange(start, end)
             }
 
+            override fun onSpeechMode(utteranceId: String, mode: String) {
+                PoojaAssistantState.onTtsMode(mode)
+            }
+
+            override fun onSpeechAmplitude(utteranceId: String, amplitude: Float) {
+                PoojaAssistantState.onTtsAmplitude(amplitude)
+            }
+
             override fun onSpeechDone(utteranceId: String) {
                 PoojaAssistantState.onTtsFinished()
             }
@@ -150,6 +158,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
         if (!AssistantLauncher.hasMicPermission(this)) {
             PoojaAssistantState.serviceActive = false
             PoojaAssistantState.mode = AssistantMode.ERROR
+            PoojaAssistantState.recognitionActive = false
             PoojaAssistantState.statusText = "Microphone permission नहीं मिली। Home पर 'Microphone अनुमति दें' दबाएँ।"
             stopSelf()
             return START_NOT_STICKY
@@ -161,6 +170,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
             } catch (e: Exception) {
                 PoojaAssistantState.serviceActive = false
                 PoojaAssistantState.mode = AssistantMode.ERROR
+                PoojaAssistantState.recognitionActive = false
                 PoojaAssistantState.statusText = "Foreground microphone service शुरू नहीं हो सकी: ${e.localizedMessage ?: "अनुमति/सीमा"}"
                 stopSelf()
                 return START_NOT_STICKY
@@ -215,6 +225,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
         try { destroyRecognizer() } catch (e: Exception) {}
         unregisterConnectivity()
         serviceScope.cancel()
+        PoojaAssistantState.recognitionActive = false
         if (PoojaAssistantState.serviceActive) {
             PoojaAssistantState.resetToOff()
         }
@@ -254,10 +265,10 @@ class PoojaAssistantService : Service(), RecognitionListener {
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "POOJA AI Assistant",
+                "DREAM AI Assistant",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Hands-free listening और Assistant स्थिति"
+                description = "DREAM AI hands-free listening और Assistant स्थिति"
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
@@ -286,17 +297,21 @@ class PoojaAssistantService : Service(), RecognitionListener {
         val stateLine = when {
             paused -> "Listening Paused • माइक बंद है"
             PoojaAssistantState.pendingPrompt != null -> "Confirmation का इंतज़ार"
-            mode == AssistantMode.LISTENING -> "सुन रही हूँ..."
+            mode == AssistantMode.LISTENING -> if (PoojaAssistantState.isListeningNow) {
+                "सुन रही हूँ — ${AssistantGreeting.LISTENING}"
+            } else {
+                AssistantGreeting.IDLE
+            }
             mode == AssistantMode.SPEAKING -> "बोल रही हूँ..."
             mode == AssistantMode.THINKING || mode == AssistantMode.UNDERSTANDING -> "सोच रही हूँ..."
-            mode == AssistantMode.WAKE_WORD -> "Wake Word का इंतज़ार: \"Hey POOJA\" / \"सुनो पूजा\""
+            mode == AssistantMode.WAKE_WORD -> "Wake Word का इंतज़ार: \"Hey DREAM\" / \"सुनो ड्रीम\""
             mode == AssistantMode.ERROR -> "त्रुटि — ऐप खोलें"
-            else -> PoojaAssistantState.statusText
+            else -> PoojaAssistantState.statusForUi()
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("POOJA AI • ${PoojaAssistantState.modeLabel()}")
+            .setContentTitle("DREAM AI • ${PoojaAssistantState.modeLabel()}")
             .setContentText(stateLine)
             .setStyle(NotificationCompat.BigTextStyle().bigText(stateLine))
             .setContentIntent(contentPending)
@@ -381,9 +396,20 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
     // ===================== state helpers =====================
 
+    /** True only while a real SpeechRecognizer session is running (startListening succeeded). */
+    private fun setRecognitionActive(activeNow: Boolean) {
+        if (PoojaAssistantState.recognitionActive != activeNow) {
+            PoojaAssistantState.recognitionActive = activeNow
+            updateNotification()
+        }
+    }
+
     private fun updateMode(newMode: AssistantMode, status: String) {
         mode = newMode
         PoojaAssistantState.mode = newMode
+        // Every mode transition invalidates the prior recognizer session; beginRecognition()
+        // sets this back to true only after startListening() actually succeeds.
+        PoojaAssistantState.recognitionActive = false
         PoojaAssistantState.statusText = status
         when (newMode) {
             AssistantMode.LISTENING, AssistantMode.UNDERSTANDING, AssistantMode.THINKING ->
@@ -437,6 +463,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
     }
 
     private fun destroyRecognizer() {
+        setRecognitionActive(false)
         try {
             recognizer?.setRecognitionListener(null)
             recognizer?.cancel()
@@ -449,6 +476,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
     }
 
     private fun recreateStandardRecognizer() {
+        setRecognitionActive(false)
         try {
             recognizer?.setRecognitionListener(null)
             recognizer?.cancel()
@@ -479,7 +507,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
             putExtra(
                 RecognizerIntent.EXTRA_PROMPT,
-                if (forWake) "Hey POOJA / सुनो पूजा" else "पूजा सुन रही है..."
+                if (forWake) "Hey DREAM / सुनो ड्रीम" else "DREAM AI सुन रही है..."
             )
             // Silence/noise timeouts are read by Google's recognizer implementation.
             putExtra("android.speech.extras.SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS", if (followUp) 1200L else 1500L)
@@ -498,6 +526,8 @@ class PoojaAssistantService : Service(), RecognitionListener {
         clearTimeout()
         followUpListening = followUp
         suppressCallbacks = true
+        // Between now and the delayed startListening() no microphone recognition is running.
+        setRecognitionActive(false)
         try {
             recognizer?.cancel()
         } catch (e: Exception) {
@@ -510,9 +540,12 @@ class PoojaAssistantService : Service(), RecognitionListener {
             lastPartial = ""
             try {
                 recognizer?.startListening(buildRecognizerIntent(targetMode == AssistantMode.WAKE_WORD, followUp))
+                // Only a successful startListening() means recognition is truly active.
+                setRecognitionActive(true)
                 scheduleListenTimeout(targetMode, followUp)
             } catch (e: Exception) {
                 suppressCallbacks = false
+                setRecognitionActive(false)
                 onRecognitionProblem(targetMode, lookForWake = targetMode == AssistantMode.WAKE_WORD)
             }
         }, 220)
@@ -534,6 +567,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
                 try { recognizer?.cancel() } catch (e: Exception) {}
                 handleFinalTranscript(partial)
             } else {
+                setRecognitionActive(false)
                 onRecognitionProblem(targetMode, lookForWake = targetMode == AssistantMode.WAKE_WORD)
             }
         }
@@ -548,7 +582,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
             if (!active || paused || destroyed) return@postDelayed
             if (targetMode == AssistantMode.WAKE_WORD) {
                 if (settings.isWakeWordEnabled()) {
-                    updateMode(AssistantMode.WAKE_WORD, "Wake Word का इंतज़ार: \"Hey POOJA\" / \"सुनो पूजा\"")
+                    updateMode(AssistantMode.WAKE_WORD, "Wake Word का इंतज़ार: \"Hey DREAM\" / \"सुनो ड्रीम\"")
                     beginRecognition(AssistantMode.WAKE_WORD)
                 } else {
                     standby()
@@ -562,6 +596,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
     private fun onRecognitionProblem(targetMode: AssistantMode, lookForWake: Boolean) {
         if (!active || paused || destroyed) return
+        setRecognitionActive(false)
         suppressCallbacks = true
         if (targetMode == AssistantMode.WAKE_WORD) {
             if (settings.isWakeWordEnabled()) {
@@ -585,6 +620,9 @@ class PoojaAssistantService : Service(), RecognitionListener {
             )
             return
         }
+        if (processor.hasPendingChoice()) {
+            processor.clearPendingChoice()
+        }
         if (followUpListening && !hadSpeech) {
             // Follow-up window ended with silence: go back to wake word silently.
             if (settings.isWakeWordEnabled()) {
@@ -595,7 +633,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
             return
         }
         finishReply(
-            "मुझे कुछ सुनाई नहीं दिया। \"Hey POOJA\" या \"सुनो पूजा\" बोलकर फिर बोलिए।",
+            "मुझे कुछ सुनाई नहीं दिया। \"Hey DREAM\" या \"सुनो ड्रीम\" बोलकर फिर बोलिए।",
             "Speech Recognition",
             nextOverride = NextAction.WAKE
         )
@@ -603,6 +641,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
     private fun handleRecognizerError(error: Int) {
         if (!active || paused || destroyed) return
+        setRecognitionActive(false)
         if (usingOnDevice && !onDeviceFallbackTried) {
             val shouldFallback = error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
                 error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
@@ -680,12 +719,14 @@ class PoojaAssistantService : Service(), RecognitionListener {
     override fun onError(error: Int) {
         if (suppressCallbacks) return
         clearTimeout()
+        setRecognitionActive(false)
         handleRecognizerError(error)
     }
 
     override fun onResults(results: Bundle?) {
         if (suppressCallbacks) return
         clearTimeout()
+        setRecognitionActive(false)
         val texts = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
         if (mode == AssistantMode.WAKE_WORD) {
             val (detected, remainder) = detectWakeWord(texts)
@@ -729,9 +770,11 @@ class PoojaAssistantService : Service(), RecognitionListener {
                 val text = lastPartial
                 lastPartial = ""
                 suppressCallbacks = true
+                setRecognitionActive(false)
                 try { recognizer?.cancel() } catch (e: Exception) {}
                 handleFinalTranscript(text)
             } else {
+                setRecognitionActive(false)
                 onRecognitionProblem(AssistantMode.LISTENING, false)
             }
         }
@@ -743,6 +786,10 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
     private fun detectWakeWord(results: List<String>): Pair<Boolean, String> {
         val phrases = listOf(
+            // DREAM AI wake phrases
+            "hey dream", "hey dream ai", "ok dream", "okay dream", "hello dream", "hi dream",
+            "सुनो ड्रीम", "हे ड्रीम", "अरे ड्रीम", "ड्रीम सुनो", "suno dream", "sun lo dream",
+            // Legacy POOJA wake phrases kept for backward compatibility
             "hey pooja", "hey puja", "ok pooja", "okay pooja", "hello pooja", "hi pooja",
             "सुनो पूजा", "हे पूजा", "अरे पूजा", "पूजा सुनो", "suno pooja", "sun lo pooja"
         )
@@ -759,8 +806,8 @@ class PoojaAssistantService : Service(), RecognitionListener {
                     return Pair(true, remainder)
                 }
             }
-            // Addressing "पूजा" / "pooja" directly at the start is also a wake phrase.
-            for (single in listOf("पूजा", "pooja", "puja")) {
+            // Addressing "DREAM" / "ड्रीम" (or legacy "पूजा"/"pooja") directly is also a wake phrase.
+            for (single in listOf("dream", "ड्रीम", "पूजा", "pooja", "puja")) {
                 if (norm == single) return Pair(true, "")
                 if (norm.startsWith("$single ")) {
                     return Pair(true, norm.substring(single.length).trim())
@@ -780,7 +827,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
         }
         cancelSpeechAndBargeIn()
         PoojaAssistantState.pendingPrompt = pendingAction?.let { PoojaAssistantState.pendingPrompt }
-        updateMode(AssistantMode.WAKE_WORD, "Wake Word का इंतज़ार: \"Hey POOJA\" / \"सुनो पूजा\"")
+        updateMode(AssistantMode.WAKE_WORD, "Wake Word का इंतज़ार: \"Hey DREAM\" / \"सुनो ड्रीम\"")
         beginRecognition(AssistantMode.WAKE_WORD)
     }
 
@@ -809,8 +856,12 @@ class PoojaAssistantService : Service(), RecognitionListener {
     }
 
     private fun cancelSpeechAndBargeIn() {
+        setRecognitionActive(false)
         speakingToken++
         try { bargeIn.stop() } catch (e: Exception) {}
+        // Stop real TTS playback too so a Listen press / standby / wake switch
+        // during speech cannot leave audio and lip-sync running.
+        try { voice.stop() } catch (e: Exception) {}
     }
 
     private fun handleBargeIn() {
@@ -981,6 +1032,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
         }
         val next = nextOverride ?: when {
             pendingAction != null -> NextAction.LISTEN_CONFIRM
+            processor.hasPendingChoice() -> NextAction.LISTEN_CHOICE
             settings.isContinuousConversation() -> NextAction.LISTEN_CONTINUOUS
             settings.isWakeWordEnabled() -> NextAction.WAKE
             else -> NextAction.STANDBY
@@ -1052,6 +1104,20 @@ class PoojaAssistantService : Service(), RecognitionListener {
                     standby()
                 }
             }
+            NextAction.LISTEN_CHOICE -> {
+                if (processor.hasPendingChoice()) {
+                    // A duplicate-contact question must be answered even when
+                    // continuous conversation is disabled.
+                    updateMode(AssistantMode.LISTENING, "नाम या नंबर बोलिए...")
+                    beginRecognition(AssistantMode.LISTENING, followUp = true)
+                } else if (settings.isContinuousConversation()) {
+                    startCommandListening(followUp = true)
+                } else if (settings.isWakeWordEnabled()) {
+                    startWakeListening()
+                } else {
+                    standby()
+                }
+            }
             NextAction.STANDBY -> standby()
         }
     }
@@ -1097,6 +1163,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
         val hadPending = pendingAction != null || PoojaAssistantState.pendingPrompt != null
         pendingAction = null
         expectingConfirmation = false
+        processor.clearPendingChoice()
         PoojaAssistantState.pendingPrompt = null
         if (hadPending) {
             PoojaAssistantState.replyText = "ठीक है, रद्द कर दिया।"
@@ -1114,6 +1181,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
     private fun pauseAssistant() {
         paused = true
         PoojaAssistantState.isPaused = true
+        setRecognitionActive(false)
         pendingAction = null
         expectingConfirmation = false
         PoojaAssistantState.pendingPrompt = null
@@ -1151,9 +1219,11 @@ class PoojaAssistantService : Service(), RecognitionListener {
         try { bargeIn.stop() } catch (e: Exception) {}
         try { voice.stop() } catch (e: Exception) {}
         suppressCallbacks = true
+        setRecognitionActive(false)
         try { destroyRecognizer() } catch (e: Exception) {}
         pendingAction = null
         expectingConfirmation = false
+        processor.clearPendingChoice()
         try {
             if (Build.VERSION.SDK_INT >= 24) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
