@@ -22,10 +22,14 @@ interface VoicePlaybackListener {
 
 class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) -> Unit) {
 
+    /** A real TextToSpeech voice exposed by the device engine for selection. */
+    data class VoiceOption(val name: String, val label: String)
+
     private var tts: TextToSpeech? = null
     private var gender: String = "female"
     private var speechRate: Float = 1.0f
     private var pitch: Float = 1.0f
+    private var preferredVoiceName: String = ""
     private var currentUtteranceId: String? = null
     private var spokenText: String = ""
     private var onDoneCallback: (() -> Unit)? = null
@@ -127,10 +131,11 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
     }
 
     /** gender: "female" (default Indian Female Hindi) or "male" */
-    fun configure(gender: String, speechRate: Float, pitch: Float = this.pitch) {
+    fun configure(gender: String, speechRate: Float, pitch: Float = this.pitch, voiceName: String? = null) {
         this.gender = gender
         this.speechRate = speechRate.coerceIn(0.5f, 2.0f)
         this.pitch = pitch.coerceIn(0.6f, 1.6f)
+        if (voiceName != null) this.preferredVoiceName = voiceName.trim()
         if (isInitialized) {
             applyPreferredVoice()
             tts?.setSpeechRate(this.speechRate)
@@ -138,26 +143,101 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
         }
     }
 
+    /** Voices actually installed in the active device TTS engine (Hindi / Indian English). */
+    fun availableVoices(): List<VoiceOption> {
+        if (!isInitialized) return emptyList()
+        return try {
+            val voices = tts?.voices?.toList().orEmpty()
+            voices
+                .filter { voice ->
+                    val loc = voice.locale
+                    loc.language.equals("hi", ignoreCase = true) ||
+                        (loc.language.equals("en", ignoreCase = true) &&
+                            loc.country.equals("IN", ignoreCase = true)) ||
+                        loc.country.equals("IN", ignoreCase = true)
+                }
+                .sortedWith(
+                    compareBy<Voice>(
+                        { if (it.locale.language.equals("hi", ignoreCase = true)) 0 else 1 },
+                        { if (it.isNetworkConnectionRequired) 1 else 0 },
+                        { it.name }
+                    )
+                )
+                .map { voice ->
+                    val loc = voice.locale
+                    val mode = if (voice.isNetworkConnectionRequired) "Network" else "Offline"
+                    VoiceOption(
+                        name = voice.name,
+                        label = "${loc.displayName} • ${voice.name} ($mode)"
+                    )
+                }
+                .distinctBy { it.name }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /** The voice currently selected by the engine (or the requested explicit name). */
+    fun currentVoiceName(): String = try {
+        tts?.voice?.name ?: preferredVoiceName
+    } catch (e: Exception) {
+        preferredVoiceName
+    }
+
     private fun applyPreferredVoice() {
         try {
-            val voices: Set<Voice>? = tts?.voices
-            if (voices == null || voices.isEmpty()) return
-            val hindiVoices = voices.filter { it.locale.language.equals("hi", ignoreCase = true) }
-            val candidates = if (hindiVoices.isNotEmpty()) hindiVoices else voices.toList()
+            val voices: List<Voice> = tts?.voices?.toList().orEmpty()
+            if (voices.isEmpty()) return
 
-            val preferred = if (gender.equals("male", ignoreCase = true)) {
-                candidates.firstOrNull {
-                    it.name.contains("male", ignoreCase = true) &&
-                        !it.name.contains("female", ignoreCase = true)
-                } ?: candidates.firstOrNull { it.locale.language.equals("hi", ignoreCase = true) }
-            } else {
-                candidates.firstOrNull {
-                    it.name.contains("female", ignoreCase = true)
-                } ?: candidates.firstOrNull { it.locale.language.equals("hi", ignoreCase = true) }
+            val explicit = preferredVoiceName.trim()
+            if (explicit.isNotEmpty()) {
+                val match = voices.firstOrNull { it.name == explicit }
+                if (match != null) {
+                    tts?.voice = match
+                    return
+                }
             }
+
+            val isMale = gender.equals("male", ignoreCase = true)
+            val hindiVoices = voices.filter { it.locale.language.equals("hi", ignoreCase = true) }
+            val indianVoices = voices.filter { it.locale.country.equals("IN", ignoreCase = true) }
+            val base = when {
+                hindiVoices.isNotEmpty() -> hindiVoices
+                indianVoices.isNotEmpty() -> indianVoices
+                else -> voices
+            }
+
+            // Prefer a matching-gender voice when the engine encodes it in the
+            // name, then offline-capable Hindi/Indian voices. Never assumes a
+            // voice exists if the engine does not provide one.
+            val matching = base.filter { voice ->
+                val n = voice.name.lowercase(Locale.US)
+                val nameFemale = n.contains("female")
+                val nameMale = n.contains("male") && !nameFemale
+                if (isMale) !nameFemale else !nameMale
+            }.ifEmpty { base }
+
+            val preferred = matching.sortedWith(
+                compareBy<Voice>(
+                    { voice ->
+                        val n = voice.name.lowercase(Locale.US)
+                        val hasPreferredGender = if (isMale) {
+                            n.contains("male") && !n.contains("female")
+                        } else {
+                            n.contains("female")
+                        }
+                        if (hasPreferredGender) 0 else 1
+                    },
+                    { if (it.isNetworkConnectionRequired) 1 else 0 },
+                    { if (it.locale.language.equals("hi", ignoreCase = true)) 0 else 1 },
+                    { it.name }
+                )
+            ).firstOrNull()
 
             if (preferred != null) {
                 tts?.voice = preferred
+                // Keep engine language aligned with the chosen voice locale.
+                tts?.language = preferred.locale
             }
         } catch (e: Exception) {
             // Fallback to default voice if voice selection fails
@@ -165,28 +245,42 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
     }
 
     fun speak(text: String, onDone: (() -> Unit)? = null) {
-        if (isInitialized && text.isNotBlank()) {
-            // Any previous utterance is flushed by QUEUE_FLUSH: inform observers first
-            // so the UI never keeps animating to stale speech.
-            val previous = currentUtteranceId
-            if (previous != null) {
-                onDoneCallback = null
-                playbackListener?.onSpeechStop(previous)
-            }
-            val id = "pooja_tts_${System.nanoTime()}"
-            currentUtteranceId = id
-            spokenText = text
-            onDoneCallback = onDone
-            val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
-            if (result != TextToSpeech.SUCCESS) {
-                val callback = onDoneCallback
-                onDoneCallback = null
-                currentUtteranceId = null
-                playbackListener?.onSpeechError(id)
-                callback?.invoke()
-            }
-        } else {
+        if (text.isBlank()) {
             onDone?.invoke()
+            return
+        }
+        if (!isInitialized) {
+            // Never pretend speech played: surface a real TTS failure and let the
+            // assistant show an honest error instead of silently continuing.
+            val errorId = "pooja_tts_unavailable_${System.nanoTime()}"
+            currentUtteranceId = null
+            spokenText = ""
+            playbackListener?.onSpeechError(errorId)
+            onDone?.invoke()
+            return
+        }
+        // Any previous utterance is flushed by QUEUE_FLUSH: inform observers first
+        // so the UI never keeps animating to stale speech.
+        val previous = currentUtteranceId
+        if (previous != null) {
+            onDoneCallback = null
+            playbackListener?.onSpeechStop(previous)
+        }
+        val id = "pooja_tts_${System.nanoTime()}"
+        currentUtteranceId = id
+        spokenText = text
+        onDoneCallback = onDone
+        val result = try {
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        } catch (e: Exception) {
+            TextToSpeech.ERROR
+        }
+        if (result != TextToSpeech.SUCCESS) {
+            val callback = onDoneCallback
+            onDoneCallback = null
+            currentUtteranceId = null
+            playbackListener?.onSpeechError(id)
+            callback?.invoke()
         }
     }
 

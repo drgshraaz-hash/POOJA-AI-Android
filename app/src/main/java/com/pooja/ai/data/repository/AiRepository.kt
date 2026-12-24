@@ -152,7 +152,8 @@ class AiRepository {
         history: List<AiTurn> = emptyList(),
         memoryContext: String = "",
         attachments: List<AiAttachment> = emptyList(),
-        webContext: String = ""
+        webContext: String = "",
+        adaptationGuidance: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         val validationError = validateConfig(config, attachments)
         if (validationError != null) {
@@ -167,7 +168,8 @@ class AiRepository {
                 memoryContext = memoryContext,
                 attachments = attachments,
                 webContext = webContext,
-                stream = false
+                stream = false,
+                adaptationGuidance = adaptationGuidance
             )
             val (code, body) = executeWithRateLimitRetry(request)
             if (code !in 200..299) {
@@ -207,6 +209,7 @@ class AiRepository {
         memoryContext: String = "",
         attachments: List<AiAttachment> = emptyList(),
         webContext: String = "",
+        adaptationGuidance: String = "",
         onDelta: (String) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         val validationError = validateConfig(config, attachments)
@@ -221,7 +224,8 @@ class AiRepository {
             memoryContext = memoryContext,
             attachments = attachments,
             webContext = webContext,
-            stream = true
+            stream = true,
+            adaptationGuidance = adaptationGuidance
         )
         executeStreaming(request, config, onDelta)
     }
@@ -234,14 +238,17 @@ class AiRepository {
         memoryContext: String,
         attachments: List<AiAttachment>,
         webContext: String,
-        stream: Boolean
+        stream: Boolean,
+        adaptationGuidance: String
     ): Request {
         return when (config.provider) {
             AiProvider.GEMINI -> buildGeminiRequest(
-                config, personality, prompt, history, memoryContext, attachments, webContext, stream
+                config, personality, prompt, history, memoryContext, attachments, webContext, stream,
+                adaptationGuidance
             )
             AiProvider.DEEPSEEK, AiProvider.CUSTOM -> buildOpenAiRequest(
-                config, personality, prompt, history, memoryContext, webContext, stream
+                config, personality, prompt, history, memoryContext, webContext, stream,
+                adaptationGuidance
             )
             AiProvider.AUTO -> throw IllegalArgumentException("Auto mode must be resolved before calling a provider")
         }
@@ -250,7 +257,8 @@ class AiRepository {
     private fun buildSystemPrompt(
         personality: Personality,
         memoryContext: String,
-        webContext: String
+        webContext: String,
+        adaptationGuidance: String = ""
     ): String {
         val now = SimpleDateFormat("EEEE, d MMMM yyyy, h:mm a", Locale("hi", "IN")).format(Date())
         val builder = StringBuilder()
@@ -262,6 +270,13 @@ class AiRepository {
         builder.append("- सामान्य छोटे सवालों के जवाब संक्षिप्त रखें, लेकिन अगर यूज़र विस्तृत जानकारी, निबंध, समझाने, कोड या दस्तावेज़ विश्लेषण माँगे तो पूरा और संरचित जवाब दें।\n")
         builder.append("- Markdown का उपयोग कर सकते हैं: **bold**, सूचियाँ, और कोड के लिए भाषा-नाम सहित fenced code blocks (```).\n")
         builder.append("- वर्तमान दिनांक व समय: $now\n")
+        if (adaptationGuidance.isNotBlank()) {
+            builder.append("\n[वर्तमान टोन व प्रतिक्रिया शैली]\n")
+            builder.append(adaptationGuidance.take(1400))
+            builder.append("\n")
+            builder.append("- गंभीर, पेशेवर या भावनात्मक रूप से संवेदनशील बातचीत में रोमांस/फ्लर्ट/छेड़ बिल्कुल न करें; स्पष्ट, संतुलित और मददगार रहें।\n")
+            builder.append("- कभी स्पष्ट/अश्लील या sexual सामग्री न दें; यूज़र की सीमा और असहमति का सम्मान करें।\n")
+        }
         if (memoryContext.isNotBlank()) {
             builder.append("\n[उपयोगकर्ता की सेव की गई यादें और पसंद]\n")
             builder.append(memoryContext.take(4000))
@@ -285,12 +300,13 @@ class AiRepository {
         memoryContext: String,
         attachments: List<AiAttachment>,
         webContext: String,
-        stream: Boolean
+        stream: Boolean,
+        adaptationGuidance: String = ""
     ): Request {
         val method = if (stream) "streamGenerateContent?alt=sse&" else "generateContent?"
         val url = "$GEMINI_BASE/v1beta/models/${config.model}:$method" +
             "key=${URLEncoder.encode(config.apiKey, "UTF-8")}"
-        val systemPrompt = buildSystemPrompt(personality, memoryContext, webContext)
+        val systemPrompt = buildSystemPrompt(personality, memoryContext, webContext, adaptationGuidance)
         val payload = JsonObject().apply {
             add("systemInstruction", JsonObject().apply {
                 add("parts", JsonArray().apply {
@@ -338,13 +354,14 @@ class AiRepository {
         history: List<AiTurn>,
         memoryContext: String,
         webContext: String,
-        stream: Boolean
+        stream: Boolean,
+        adaptationGuidance: String = ""
     ): Request {
         val endpoint = when (config.provider) {
             AiProvider.DEEPSEEK -> "$DEEPSEEK_BASE/chat/completions"
             else -> "${normalizedCustomBase(config)}/chat/completions"
         }
-        val systemPrompt = buildSystemPrompt(personality, memoryContext, webContext)
+        val systemPrompt = buildSystemPrompt(personality, memoryContext, webContext, adaptationGuidance)
         val payload = JsonObject().apply {
             addProperty("model", config.model)
             add("messages", JsonArray().apply {

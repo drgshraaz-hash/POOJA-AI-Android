@@ -66,6 +66,14 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".assistant.CallPermissionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".assistant.PoojaAssistantService"
             android:exported="false"

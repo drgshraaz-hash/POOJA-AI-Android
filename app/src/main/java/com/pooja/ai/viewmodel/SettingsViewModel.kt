@@ -11,6 +11,7 @@ import com.pooja.ai.data.repository.AiRepository
 import com.pooja.ai.data.settings.AiProvider
 import com.pooja.ai.data.settings.ApiConfig
 import com.pooja.ai.data.settings.AvatarQuality
+import com.pooja.ai.data.settings.PersonaMode
 import com.pooja.ai.data.settings.Personality
 import com.pooja.ai.data.settings.SettingsRepository
 import kotlinx.coroutines.launch
@@ -48,10 +49,16 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     var personality by mutableStateOf(repository.getPersonality())
         private set
 
+    var personaMode by mutableStateOf(repository.getPersonaMode())
+        private set
+
     var themeMode by mutableStateOf(repository.getThemeMode())
         private set
 
     var voiceGender by mutableStateOf(repository.getVoiceGender())
+        private set
+
+    var voiceName by mutableStateOf(repository.getVoiceName())
         private set
 
     var speechRate by mutableStateOf(repository.getSpeechRate())
@@ -365,6 +372,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         repository.setPersonality(value)
     }
 
+    fun updatePersonaMode(mode: PersonaMode) {
+        personaMode = mode
+        repository.setPersonaMode(mode)
+    }
+
 
     fun updateThemeMode(mode: String) {
         val normalized = if (mode == SettingsRepository.THEME_LIGHT) SettingsRepository.THEME_LIGHT
@@ -376,6 +388,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun updateVoiceGender(gender: String) {
         voiceGender = gender
         repository.setVoiceGender(gender)
+        // A gender change returns to automatic gender-appropriate voice choice.
+        if (voiceName.isNotBlank()) {
+            voiceName = ""
+            repository.setVoiceName("")
+        }
+        notifyAssistant()
+    }
+
+    fun updateVoiceName(name: String) {
+        val trimmed = name.trim()
+        voiceName = trimmed
+        repository.setVoiceName(trimmed)
         notifyAssistant()
     }
 

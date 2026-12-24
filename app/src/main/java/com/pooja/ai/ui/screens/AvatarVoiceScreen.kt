@@ -210,7 +210,8 @@ fun AvatarVoiceScreen(
         ttsText = state.ttsText,
         ttsRate = state.ttsRate,
         ttsRangeStart = state.ttsRangeStart,
-        ttsRangeEnd = state.ttsRangeEnd
+        ttsRangeEnd = state.ttsRangeEnd,
+        expression = state.expression
     )
 
     // If the 3D renderer never reports ready (or error) in time, fall back to 2D.

@@ -135,7 +135,8 @@ class TtsPlaybackStateTest {
         ttsText = PoojaAssistantState.ttsText,
         ttsRate = PoojaAssistantState.ttsRate,
         ttsRangeStart = PoojaAssistantState.ttsRangeStart,
-        ttsRangeEnd = PoojaAssistantState.ttsRangeEnd
+        ttsRangeEnd = PoojaAssistantState.ttsRangeEnd,
+        expression = PoojaAssistantState.expression
     )
 
     @Test
@@ -210,11 +211,30 @@ class TtsPlaybackStateTest {
         PoojaAssistantState.onTtsStart("अलविदा", 1.0f)
         assertTrue(PoojaAssistantState.ttsActive)
 
+        PoojaAssistantState.expression = "laugh"
         PoojaAssistantState.resetToOff()
         assertFalse(PoojaAssistantState.serviceActive)
         assertEquals(AssistantMode.OFF, PoojaAssistantState.mode)
         assertFalse(PoojaAssistantState.ttsActive)
         assertEquals(0, PoojaAssistantState.ttsRangeStart)
         assertEquals(0, PoojaAssistantState.ttsRangeEnd)
+        assertEquals("neutral", PoojaAssistantState.expression)
+    }
+
+    @Test
+    fun runtimeStateCarriesExpressionAndDefaultsToNeutral() {
+        PoojaAssistantState.expression = "romantic"
+        val runtime = AvatarRuntimeState(
+            mode = "speaking",
+            ttsActive = true,
+            ttsSession = 1,
+            ttsSeq = 2,
+            ttsText = "नमस्ते",
+            ttsRate = 1.0f,
+            ttsRangeStart = 0,
+            ttsRangeEnd = 4
+        )
+        assertEquals("neutral", runtime.expression)
+        assertEquals("romantic", PoojaAssistantState.expression)
     }
 }

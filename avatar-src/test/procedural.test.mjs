@@ -1,5 +1,6 @@
 import {
-  AVATAR_STATES, STATE_MOODS, MOOD_KEYS, createAnimState, setAnimState, updateMood,
+  AVATAR_STATES, AVATAR_EXPRESSIONS, STATE_MOODS, MOOD_KEYS, createAnimState, setAnimState,
+  setAnimExpression, updateMood,
   breathCurve, blinkEnvelope, updateBlink, updateGaze, scheduleNextNod, updateNod,
   computeBonePose, updateMouthEnvelope, computeFaceTargets, smoothFaceShapes,
   mouthWeightSum, isMouthShape,
@@ -292,6 +293,83 @@ const bHigh = computeFaceTargets(highI, { blink: 1, talking: true, sample: { wei
 assert(bLow.eyeBlinkLeft === 1 && bHigh.eyeBlinkLeft === 1, 'blink stays natural/full at any intensity');
 assert(approx(bLow.jawOpen, bHigh.jawOpen, 1e-9) && bLow.jawOpen > 0, 'lip-sync viseme amplitude does not depend on animation intensity');
 assert(bHigh.browDownLeft > bLow.browDownLeft, 'facial expression scales moderately with intensity');
+
+// ---------------------------------------------------------------------------
+// 8. Phase 3 expressions layered on real verified morphs/bones
+// ---------------------------------------------------------------------------
+assert(AVATAR_EXPRESSIONS.length === 9 &&
+  ['neutral', 'happy', 'shy', 'romantic', 'playful', 'laugh', 'serious', 'attentive', 'empathetic']
+    .every((e) => AVATAR_EXPRESSIONS.includes(e)),
+  'nine expression keys supported');
+const eAnim = createAnimState();
+assert(eAnim.expression === 'neutral', 'animation state starts neutral');
+assert(setAnimExpression(eAnim, 'romantic') === true && eAnim.expression === 'romantic', 'setAnimExpression switches valid expression');
+assert(setAnimExpression(eAnim, 'romantic') === false, 'setting the same expression is a no-op');
+assert(setAnimExpression(eAnim, 'unknown') === true && eAnim.expression === 'neutral', 'unknown expression falls back to neutral');
+assert(setAnimExpression(eAnim, null) === false && eAnim.expression === 'neutral', 'null expression stays neutral');
+
+const expressionSettled = {};
+for (const expression of AVATAR_EXPRESSIONS) {
+  const a = createAnimState();
+  a.state = 'idle';
+  a.expression = expression;
+  a.time = 1.4;
+  a.mood = { ...STATE_MOODS.idle };
+  a.gaze = { x: 0, y: 0, tx: 0, ty: 0, next: 99 };
+  const targets = computeFaceTargets(a, { blink: 0, talking: false, sample: null });
+  const pose = computeBonePose(a, { breath: 0, nodAngle: 0, speechEnv: 0 });
+  expressionSettled[expression] = { targets, pose };
+  for (const name of Object.keys(targets)) {
+    if (!driven.has(name)) { failures++; console.error('FAIL: expression target not in DRIVEN_SHAPES', expression, name); }
+    if (isMouthShape(name)) { failures++; console.error('FAIL: expression animates speech mouth shape without TTS', expression, name); }
+  }
+}
+assert(new Set(AVATAR_EXPRESSIONS.map((e) => JSON.stringify(expressionSettled[e]))).size === AVATAR_EXPRESSIONS.length,
+  'all nine expressions produce distinct face/head poses');
+assert((expressionSettled.happy.targets.mouthSmileLeft || 0) > (expressionSettled.neutral.targets.mouthSmileLeft || 0) &&
+  (expressionSettled.happy.targets.cheekSquintLeft || 0) > (expressionSettled.neutral.targets.cheekSquintLeft || 0),
+  'happy expression drives smile + cheek squint morphs');
+assert((expressionSettled.laugh.targets.mouthSmileLeft || 0) > (expressionSettled.happy.targets.mouthSmileLeft || 0) &&
+  (expressionSettled.laugh.targets.eyeSquintLeft || 0) > (expressionSettled.happy.targets.eyeSquintLeft || 0),
+  'laugh expression is stronger than happy (smile + eye squint)');
+assert((expressionSettled.shy.targets.browInnerUp || 0) > (expressionSettled.neutral.targets.browInnerUp || 0) &&
+  (expressionSettled.shy.pose.head.z > expressionSettled.neutral.pose.head.z) &&
+  (expressionSettled.shy.targets.eyeLookDownLeft || 0) > 0,
+  'shy expression looks down, raises inner brows and tilts head');
+assert((expressionSettled.romantic.targets.mouthSmileLeft || 0) > (expressionSettled.neutral.targets.mouthSmileLeft || 0) &&
+  (expressionSettled.romantic.pose.head.z > expressionSettled.neutral.pose.head.z),
+  'romantic expression has a gentle smile and head tilt');
+assert((expressionSettled.serious.targets.browDownLeft || 0) > (expressionSettled.neutral.targets.browDownLeft || 0) &&
+  (expressionSettled.serious.targets.mouthPressLeft || 0) > (expressionSettled.neutral.targets.mouthPressLeft || 0),
+  'serious expression knits brows and presses lips');
+assert((expressionSettled.attentive.targets.eyeWideLeft || 0) > (expressionSettled.neutral.targets.eyeWideLeft || 0) &&
+  (expressionSettled.attentive.targets.browOuterUpLeft || 0) > (expressionSettled.neutral.targets.browOuterUpLeft || 0),
+  'attentive expression widens eyes and lifts brows');
+assert((expressionSettled.empathetic.targets.browInnerUp || 0) > (expressionSettled.serious.targets.browInnerUp || 0),
+  'empathetic expression raises inner brows gently');
+
+// Expression must never open the mouth while TTS is inactive.
+const exprMouthAnim = createAnimState();
+exprMouthAnim.expression = 'laugh';
+for (let i = 0; i < 30; i++) {
+  exprMouthAnim.time += 1 / 60;
+  updateMouthEnvelope(exprMouthAnim, 1 / 60, false);
+  const targets = computeFaceTargets(exprMouthAnim, { blink: 0, talking: false, sample: null });
+  smoothFaceShapes(exprMouthAnim, targets, 1 / 60, false);
+}
+assert(exprMouthAnim.mouthEnv === 0 && mouthWeightSum(exprMouthAnim.shapes) === 0,
+  'laugh/romantic expressions never animate speech mouth shapes without real TTS');
+
+// Expression amplitude respects animation intensity.
+const lowExpr = createAnimState();
+lowExpr.expression = 'happy'; lowExpr.intensity = 0.5; lowExpr.mood = { ...STATE_MOODS.idle };
+const highExpr = createAnimState();
+highExpr.expression = 'happy'; highExpr.intensity = 1.5; highExpr.mood = { ...STATE_MOODS.idle };
+const lowExprTargets = computeFaceTargets(lowExpr, { blink: 0, talking: false, sample: null });
+const highExprTargets = computeFaceTargets(highExpr, { blink: 0, talking: false, sample: null });
+assert(highExprTargets.mouthSmileLeft > lowExprTargets.mouthSmileLeft &&
+  lowExprTargets.mouthSmileLeft > STATE_MOODS.idle.smile * 0.8 * 0.5,
+  'expression morph weights scale with animation intensity');
 
 console.log(failures === 0 ? '\nALL PROCEDURAL TESTS PASSED' : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

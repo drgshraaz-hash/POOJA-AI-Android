@@ -1,0 +1,51 @@
+package com.pooja.ai.assistant
+
+/**
+ * Pure decision + honest message policy for direct phone calls.
+ *
+ * Kept free of Android framework calls so JVM tests can verify that:
+ * - ACTION_CALL is only chosen after confirmation and with CALL_PHONE granted;
+ * - otherwise the runtime permission explanation flow runs first;
+ * - a failed launch never produces a message claiming the call was placed.
+ */
+object DirectCallPlanner {
+
+    enum class Phase { ACTION_CALL, REQUEST_PERMISSION }
+
+    enum class DialerReason { PERMISSION_DENIED, CALL_FAILED }
+
+    /** Route for an already-confirmed call based on the actual permission state. */
+    fun initialPhase(hasCallPermission: Boolean): Phase =
+        if (hasCallPermission) Phase.ACTION_CALL else Phase.REQUEST_PERMISSION
+
+    /** Explanation shown by the runtime-permission activity before requesting CALL_PHONE. */
+    fun permissionRationale(displayName: String, number: String): String {
+        val who = if (displayName.isBlank()) "इस नंबर" else "$displayName ($number)"
+        return "सीधे कॉल लगाने के लिए Android को Phone (CALL_PHONE) permission चाहिए। " +
+            "यह अनुमति सिर्फ़ तब इस्तेमाल होगी जब आप कॉल Confirm करें; कॉल कहीं भेजी या सेव नहीं की जाती। " +
+            "आप अनुमति न दें तो भी $who का नंबर सिर्फ़ Dialer में खोला जाएगा — Call आप खुद दबाएँगे।"
+    }
+
+    fun callRequestedMessage(displayName: String): String {
+        val who = displayName.ifBlank { "नंबर" }
+        return "$who को कॉल करने का अनुरोध Phone app को भेजा गया है।"
+    }
+
+    fun dialerMessage(displayName: String, reason: DialerReason): String {
+        val who = displayName.ifBlank { "नंबर" }
+        return when (reason) {
+            DialerReason.PERMISSION_DENIED ->
+                "CALL_PHONE permission नहीं मिली, इसलिए Dialer में $who का नंबर खोल दिया है — Call दबाइए।"
+            DialerReason.CALL_FAILED ->
+                "सीधा कॉल शुरू नहीं हो सका, इसलिए Dialer में $who का नंबर खोल दिया है — Call दबाइए।"
+        }
+    }
+
+    fun failureMessage(): String =
+        "Dialer नहीं खुल सका — कॉल नहीं लगा। कृपया फोन का Phone app जाँचें।"
+
+    fun cancelledMessage(): String = "कॉल रद्द कर दिया गया।"
+
+    fun permissionTimeoutMessage(): String =
+        "Phone permission का जवाब नहीं मिला — कॉल नहीं लगा। कृपया फिर से कोशिश करें।"
+}

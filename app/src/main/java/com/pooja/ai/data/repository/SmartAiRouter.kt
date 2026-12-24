@@ -1,5 +1,6 @@
 package com.pooja.ai.data.repository
 
+import com.pooja.ai.assistant.ConversationToneAnalyzer
 import com.pooja.ai.data.settings.AiProvider
 import com.pooja.ai.data.settings.ApiConfig
 import com.pooja.ai.data.settings.SettingsRepository
@@ -45,6 +46,14 @@ class SmartAiRouter(
         val autoMode = requestedMode == AiProvider.AUTO
         val explicitProvider = if (autoMode) null else requestedMode
         val personality = settingsRepository.getPersonality()
+        // Adapt the system prompt to the current message's tone/context. Serious,
+        // professional and empathetic turns suppress romance/flirting even when
+        // the manual persona is Romantic/Playful.
+        val resolvedPersona = ConversationToneAnalyzer.resolve(
+            settingsRepository.getPersonaMode(),
+            prompt
+        )
+        val adaptationGuidance = resolvedPersona.promptGuidance
 
         var candidates: List<AiProvider> = if (explicitProvider != null) {
             listOf(explicitProvider)
@@ -123,6 +132,7 @@ class SmartAiRouter(
                 memoryContext = memoryContext,
                 attachments = attachments,
                 webContext = webContext,
+                adaptationGuidance = adaptationGuidance,
                 onDelta = { delta ->
                     emittedDelta = true
                     onDelta(delta)

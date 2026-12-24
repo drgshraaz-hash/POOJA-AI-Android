@@ -23,7 +23,8 @@ data class AvatarRuntimeState(
     val ttsText: String,
     val ttsRate: Float,
     val ttsRangeStart: Int,
-    val ttsRangeEnd: Int
+    val ttsRangeEnd: Int,
+    val expression: String = "neutral"
 )
 
 /** Maps the real assistant engine mode to one of the avatar's five visual states. */

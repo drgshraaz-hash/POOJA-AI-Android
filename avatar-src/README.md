@@ -49,6 +49,7 @@ committed assets.
 `window.PoojaAvatar` (called from Kotlin via `evaluateJavascript`):
 
 - `setState(state)` — `idle | listening | thinking | speaking | error`
+- `setExpression(expression)` — one of `neutral | happy | shy | romantic | playful | laugh | serious | attentive | empathetic` (Phase 3 expression layer; drives verified face morphs and head/neck poses)
 - `setSpeech({ active, session, seq, text, rate, rangeStart, rangeEnd })` — real
   TTS playback snapshot. `session` changes on every TTS `onStart`; `seq` changes
   on `onRangeStart`/`onDone`/`onError`/`onStop`.

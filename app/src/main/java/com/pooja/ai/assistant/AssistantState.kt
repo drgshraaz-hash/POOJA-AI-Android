@@ -28,6 +28,8 @@ object PoojaAssistantState {
     var recognizerInfo by mutableStateOf("")
     var wakeWordEnabled by mutableStateOf(true)
     var continuousConversation by mutableStateOf(true)
+    /** Facial expression key mapped to the 3D avatar (see AvatarExpressions). */
+    var expression by mutableStateOf(AvatarExpressions.NEUTRAL)
 
     // ---- Real TTS playback state (drives avatar lip-sync; Phase 2) ----
     /**
@@ -99,5 +101,6 @@ object PoojaAssistantState {
         ttsActive = false
         ttsRangeStart = 0
         ttsRangeEnd = 0
+        expression = AvatarExpressions.NEUTRAL
     }
 }

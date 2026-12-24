@@ -72,5 +72,6 @@ jobs:
           - Real device commands (torch, music, YouTube/YouTube Music, calls/SMS/WhatsApp with confirmation, settings, alarm/timer, apps)
           - Real Document Scanner (Camera/Gallery import, auto crop, Grayscale/B&W filters, multi-page PDF save/share/history)
           - v5.0.0: Auto Mode + explicit Gemini/DeepSeek routing, streaming replies with Stop/Regenerate, multi-conversation history with search/rename/delete, message edit/copy, Markdown + code blocks, image/PDF input (Gemini), real web search context, voice+text shared conversation history
+          - v5.1.0 (Phase 3): expressive 3D avatar expressions, adaptive conversation persona, installed Hindi/Hinglish female TTS voice selection, real-TTS-gated lip-sync, direct calls with runtime CALL_PHONE rationale and dialer fallback
 
           APK file: `POOJA-AI.apk`

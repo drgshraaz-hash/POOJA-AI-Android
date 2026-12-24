@@ -82,7 +82,7 @@ function createContext({
   assert(!!api, 'window.PoojaAvatar exposed by built bundle');
   const expected = [
     'debugInfo', 'dispose', 'getRigInfo', 'reduceQuality', 'setConfig',
-    'setPaused', 'setSpeech', 'setState', 'version',
+    'setExpression', 'setPaused', 'setSpeech', 'setState', 'version',
   ];
   assert(JSON.stringify(Object.keys(api).sort()) === JSON.stringify(expected),
     'PoojaAvatar bridge exposes expected methods only: ' + Object.keys(api).sort().join(', '));
@@ -100,6 +100,19 @@ function createContext({
   assert(JSON.parse(api.debugInfo()).state === 'speaking', 'setState trims/case-normalizes input');
   api.setState('not-a-state');
   assert(JSON.parse(api.debugInfo()).state === 'idle', 'unknown state safely falls back to idle');
+
+  const exprApi = JSON.parse(api.debugInfo());
+  assert(exprApi.expression === 'neutral', 'default expression is neutral');
+  api.setExpression('romantic');
+  assert(JSON.parse(api.debugInfo()).expression === 'romantic', 'setExpression applies a valid expression');
+  api.setExpression(' SHY ');
+  assert(JSON.parse(api.debugInfo()).expression === 'shy', 'setExpression trims/case-normalizes input');
+  api.setExpression('not-an-expression');
+  assert(JSON.parse(api.debugInfo()).expression === 'neutral', 'unknown expression safely falls back to neutral');
+  for (const expression of exprApi.expressions) {
+    api.setExpression(expression);
+    assert(JSON.parse(api.debugInfo()).expression === expression, `expression '${expression}' accepted`);
+  }
 
   assert(ctx.calls.length === 1 && ctx.calls[0][0] === 'error',
     'renderer init failure reported once through window.PoojaNative.onAvatarError');

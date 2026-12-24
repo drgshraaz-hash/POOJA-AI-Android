@@ -38,11 +38,13 @@ new Function('window', 'document', 'performance', code)(
 
 const api = globalThis.window.PoojaAvatar;
 if (!api) throw new Error('PoojaAvatar API missing');
-for (const name of ['setState', 'setSpeech', 'setConfig', 'setPaused', 'reduceQuality', 'debugInfo', 'getRigInfo', 'dispose']) {
+for (const name of ['setState', 'setExpression', 'setSpeech', 'setConfig', 'setPaused', 'reduceQuality', 'debugInfo', 'getRigInfo', 'dispose']) {
   if (typeof api[name] !== 'function') throw new Error(`${name} missing`);
 }
 
 api.setState('listening');
+api.setExpression('playful');
+if (JSON.parse(api.debugInfo()).expression !== 'playful') throw new Error('setExpression not applied');
 api.setConfig({ intensity: 1.2, voiceSync: true });
 api.reduceQuality('test');
 api.setSpeech({ active: true, session: 1, seq: 1, text: 'नमस्ते, मैं पूजा हूँ।', rate: 1.0, rangeStart: 0 });
@@ -81,11 +83,13 @@ if (JSON.parse(api.debugInfo()).speechActive !== true) throw new Error('active s
 api.dispose();
 api.dispose();
 api.setState('error');
+api.setExpression('laugh');
 api.setSpeech({ active: true, session: 9, seq: 9, text: 'x', rate: 1, rangeStart: 0 });
 api.setPaused(false);
 const after = JSON.parse(api.debugInfo());
 if (after.disposed !== true || after.ready !== false) throw new Error('dispose state invalid: ' + JSON.stringify(after));
 if (after.state !== 'listening') throw new Error('setState mutated state after dispose: ' + after.state);
+if (after.expression !== 'playful') throw new Error('setExpression mutated expression after dispose: ' + after.expression);
 if (after.speechActive !== false) throw new Error('setSpeech mutated speech after dispose');
 if ((listeners.get('pagehide') || []).length !== 0 || (listeners.get('error') || []).length !== 0) {
   throw new Error('window listeners were not removed on dispose');

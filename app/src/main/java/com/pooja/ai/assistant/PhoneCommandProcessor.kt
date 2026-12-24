@@ -30,8 +30,10 @@ import com.pooja.ai.data.local.ReminderDao
 import com.pooja.ai.data.local.ReminderEntity
 import com.pooja.ai.data.repository.ConversationRepository
 import com.pooja.ai.data.settings.SettingsRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URLEncoder
@@ -1067,15 +1069,60 @@ class PhoneCommandProcessor(private val context: Context) {
 
     private suspend fun executeCall(action: PendingAction.Call): String {
         val uri = Uri.parse("tel:${Uri.encode(action.number)}")
+        // Direct ACTION_CALL only after confirmation AND with CALL_PHONE granted.
         if (hasPermission(Manifest.permission.CALL_PHONE)) {
-            val ok = launch(Intent(Intent.ACTION_CALL, uri))
-            if (ok) return "${action.displayName} को कॉल लगा रही हूँ।"
+            if (launch(Intent(Intent.ACTION_CALL, uri))) {
+                return DirectCallPlanner.callRequestedMessage(action.displayName)
+            }
+            return if (launch(Intent(Intent.ACTION_DIAL, uri))) {
+                DirectCallPlanner.dialerMessage(action.displayName, DirectCallPlanner.DialerReason.CALL_FAILED)
+            } else {
+                DirectCallPlanner.failureMessage()
+            }
         }
-        val ok = launch(Intent(Intent.ACTION_DIAL, uri))
-        return if (ok) {
-            if (hasPermission(Manifest.permission.CALL_PHONE)) "कॉल लगाने में समस्या आई, Dialer खोल दिया है।"
-            else "CALL_PHONE permission नहीं है, इसलिए Dialer में ${action.displayName} का नंबर खोल दिया है — Call दबाइए।"
-        } else "Dialer नहीं खुल सका।"
+
+        // No permission yet: show the in-context rationale + Android runtime
+        // permission dialog, then ACTION_CALL on grant or ACTION_DIAL on denial.
+        // The Activity owns the actual intent launch and returns an honest result.
+        var requestId = 0L
+        return try {
+            val deferred = CompletableDeferred<String>()
+            requestId = DirectCallBridge.register { message ->
+                if (!deferred.isCompleted) deferred.complete(message)
+            }
+            val permissionIntent = CallPermissionActivity.intent(
+                context,
+                action.displayName,
+                action.number,
+                requestId
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!launch(permissionIntent)) {
+                DirectCallBridge.reset(requestId)
+                return if (launch(Intent(Intent.ACTION_DIAL, uri))) {
+                    DirectCallPlanner.dialerMessage(action.displayName, DirectCallPlanner.DialerReason.PERMISSION_DENIED)
+                } else {
+                    DirectCallPlanner.failureMessage()
+                }
+            }
+            val result = withTimeoutOrNull(120_000L) { deferred.await() }
+            if (result != null) {
+                result
+            } else {
+                DirectCallBridge.reset(requestId)
+                if (launch(Intent(Intent.ACTION_DIAL, uri))) {
+                    DirectCallPlanner.dialerMessage(action.displayName, DirectCallPlanner.DialerReason.PERMISSION_DENIED)
+                } else {
+                    DirectCallPlanner.failureMessage()
+                }
+            }
+        } catch (e: Exception) {
+            DirectCallBridge.reset(requestId)
+            if (launch(Intent(Intent.ACTION_DIAL, uri))) {
+                DirectCallPlanner.dialerMessage(action.displayName, DirectCallPlanner.DialerReason.PERMISSION_DENIED)
+            } else {
+                DirectCallPlanner.failureMessage()
+            }
+        }
     }
 
     private fun parseMessageParts(t: String): Pair<String, String>? {

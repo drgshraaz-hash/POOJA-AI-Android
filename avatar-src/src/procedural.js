@@ -7,6 +7,97 @@ import { DRIVEN_SHAPES } from './lipsync.js';
 
 export const AVATAR_STATES = Object.freeze(['idle', 'listening', 'thinking', 'speaking', 'error']);
 
+// Phase 3 facial expressions layered on top of the five assistant states.
+// All shapes are verified GLB morph targets (DRIVEN_SHAPES); no expression
+// adds jawOpen/viseme/mouth-open shapes, so mouth movement remains gated by
+// real TTS playback only.
+export const AVATAR_EXPRESSIONS = Object.freeze([
+  'neutral', 'happy', 'shy', 'romantic', 'playful', 'laugh',
+  'serious', 'attentive', 'empathetic',
+]);
+
+const EXPRESSION_SPECS = Object.freeze({
+  neutral: Object.freeze({ shapes: Object.freeze({}), pose: Object.freeze({}) }),
+  happy: Object.freeze({
+    shapes: Object.freeze({
+      mouthSmileLeft: 0.34, mouthSmileRight: 0.34,
+      cheekSquintLeft: 0.28, cheekSquintRight: 0.28,
+      eyeSquintLeft: 0.16, eyeSquintRight: 0.16,
+      browOuterUpLeft: 0.08, browOuterUpRight: 0.08,
+    }),
+    pose: Object.freeze({ roll: 0.012, pitch: -0.010 }),
+  }),
+  shy: Object.freeze({
+    shapes: Object.freeze({
+      mouthSmileLeft: 0.26, mouthSmileRight: 0.26,
+      cheekSquintLeft: 0.24, cheekSquintRight: 0.24,
+      eyeSquintLeft: 0.10, eyeSquintRight: 0.10,
+      eyeLookDownLeft: 0.22, eyeLookDownRight: 0.22,
+      browInnerUp: 0.12,
+    }),
+    pose: Object.freeze({ roll: 0.028, pitch: 0.022, yaw: -0.018 }),
+  }),
+  romantic: Object.freeze({
+    shapes: Object.freeze({
+      mouthSmileLeft: 0.30, mouthSmileRight: 0.30,
+      cheekSquintLeft: 0.20, cheekSquintRight: 0.20,
+      eyeSquintLeft: 0.14, eyeSquintRight: 0.14,
+      browInnerUp: 0.08, browOuterUpLeft: 0.05, browOuterUpRight: 0.05,
+    }),
+    pose: Object.freeze({ roll: 0.022, pitch: -0.006, yaw: 0.012 }),
+  }),
+  playful: Object.freeze({
+    shapes: Object.freeze({
+      mouthSmileLeft: 0.42, mouthSmileRight: 0.42,
+      cheekSquintLeft: 0.32, cheekSquintRight: 0.32,
+      eyeSquintLeft: 0.12, eyeSquintRight: 0.12,
+      browOuterUpLeft: 0.16, browOuterUpRight: 0.10, browInnerUp: 0.06,
+    }),
+    pose: Object.freeze({ roll: -0.020, pitch: -0.012, yaw: 0.016 }),
+  }),
+  laugh: Object.freeze({
+    shapes: Object.freeze({
+      mouthSmileLeft: 0.58, mouthSmileRight: 0.58,
+      cheekSquintLeft: 0.46, cheekSquintRight: 0.46,
+      eyeSquintLeft: 0.38, eyeSquintRight: 0.38,
+      browOuterUpLeft: 0.12, browOuterUpRight: 0.12, browInnerUp: 0.10,
+    }),
+    pose: Object.freeze({ bob: 0.018 }),
+  }),
+  serious: Object.freeze({
+    shapes: Object.freeze({
+      browDownLeft: 0.24, browDownRight: 0.24,
+      mouthPressLeft: 0.26, mouthPressRight: 0.26,
+      mouthFrownLeft: 0.08, mouthFrownRight: 0.08,
+      eyeSquintLeft: 0.10, eyeSquintRight: 0.10,
+    }),
+    pose: Object.freeze({ pitch: 0.012 }),
+  }),
+  attentive: Object.freeze({
+    shapes: Object.freeze({
+      browInnerUp: 0.12, browOuterUpLeft: 0.12, browOuterUpRight: 0.12,
+      eyeWideLeft: 0.14, eyeWideRight: 0.14,
+      mouthSmileLeft: 0.10, mouthSmileRight: 0.10,
+    }),
+    pose: Object.freeze({ pitch: -0.006 }),
+  }),
+  empathetic: Object.freeze({
+    shapes: Object.freeze({
+      browInnerUp: 0.26,
+      mouthFrownLeft: 0.10, mouthFrownRight: 0.10,
+      mouthSmileLeft: 0.06, mouthSmileRight: 0.06,
+      cheekSquintLeft: 0.10, cheekSquintRight: 0.10,
+    }),
+    pose: Object.freeze({ roll: 0.025, pitch: 0.014, yaw: -0.010 }),
+  }),
+});
+
+const VALID_EXPRESSIONS = new Set(AVATAR_EXPRESSIONS);
+
+export function expressionPose(expression) {
+  return EXPRESSION_SPECS[expression] || EXPRESSION_SPECS.neutral;
+}
+
 // All numeric. Amplitudes are radians (bones) or morph weights (face).
 // `yaw/pitch/roll` are subtle idle motion amplitudes; `bias*` is a steady pose;
 // `lean*` bends the spine chain; `breath` scales chest/shoulder breathing.
@@ -67,6 +158,7 @@ function clamp01(v) {
 export function createAnimState() {
   return {
     state: 'idle',
+    expression: 'neutral',
     time: 0,
     intensity: 1.0,
     mood: { ...STATE_MOODS.idle },
@@ -95,6 +187,17 @@ export function setAnimState(anim, state) {
   if (next === 'listening' || next === 'speaking') {
     anim.nod.next = Math.min(anim.nod.next, anim.time + 0.22);
   }
+  return true;
+}
+
+/** Switches the facial expression; unknown values safely fall back to neutral. */
+export function setAnimExpression(anim, expression) {
+  const next = typeof expression === 'string'
+    ? expression.trim().toLowerCase()
+    : '';
+  const resolved = VALID_EXPRESSIONS.has(next) ? next : 'neutral';
+  if (anim.expression === resolved) return false;
+  anim.expression = resolved;
   return true;
 }
 
@@ -262,6 +365,12 @@ export function computeBonePose(anim, opts = {}) {
   );
   const nodAngle = opts.nodAngle || 0;
   const speechEnv = clamp(opts.speechEnv || 0, 0, 1) * K;
+  const expr = expressionPose(anim.expression);
+  const exprPose = expr.pose || {};
+  const exprRoll = (exprPose.roll || 0) * K;
+  const exprPitch = (exprPose.pitch || 0) * K;
+  const exprYaw = (exprPose.yaw || 0) * K;
+  const exprBob = (exprPose.bob || 0) * Math.sin(t * 8.8) * K;
 
   const yaw = m.biasYaw * K +
     (Math.sin(t * 0.42) * 0.7 + Math.sin(t * 0.19 + 1.7) * 0.3) * m.yaw * 2.0 * K +
@@ -304,14 +413,14 @@ export function computeBonePose(anim, opts = {}) {
       z: roll * 0.12 + leanRoll * 0.35,
     },
     neck: {
-      x: pitch * 0.30 + leanPitch * 0.15,
-      y: yaw * 0.30,
-      z: roll * 0.30,
+      x: pitch * 0.30 + leanPitch * 0.15 + exprPitch * 0.30 + exprBob * 0.35,
+      y: yaw * 0.30 + exprYaw * 0.35,
+      z: roll * 0.30 + exprRoll * 0.35,
     },
     head: {
-      x: pitch * 0.62 + speechEnv * Math.sin(t * 8.6) * 0.006,
-      y: yaw * 0.64,
-      z: roll * 0.62,
+      x: pitch * 0.62 + speechEnv * Math.sin(t * 8.6) * 0.006 + exprPitch * 0.62 + exprBob,
+      y: yaw * 0.64 + exprYaw * 0.65,
+      z: roll * 0.62 + exprRoll * 0.65,
     },
     shoulderY: breath * 0.0032,
     ponytailRoot: {
@@ -413,6 +522,15 @@ export function computeFaceTargets(anim, opts = {}) {
   add('mouthFrownRight', m.frown * 0.8 * E);
   add('mouthPressLeft', m.press * 0.6 * E);
   add('mouthPressRight', m.press * 0.6 * E);
+
+  // Phase 3 expression layer (smile/shy/romantic/playful/laugh/serious/
+  // attentive/empathetic), additive on top of the state's base mood. It never
+  // adds jawOpen/viseme/mouth-open shapes, so talking remains TTS-gated.
+  const expr = expressionPose(anim.expression);
+  const exprShapes = expr.shapes || {};
+  for (const name in exprShapes) {
+    add(name, exprShapes[name] * E);
+  }
 
   // Real TTS-driven visemes (never added without active playback).
   if (talking && sample && anim.mouthEnv > 0.0005 && sample.envelope > 0 && sample.weights) {

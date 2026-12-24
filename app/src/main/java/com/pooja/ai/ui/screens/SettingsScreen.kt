@@ -40,6 +40,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pooja.ai.assistant.AssistantLauncher
 import com.pooja.ai.data.settings.AiProvider
 import com.pooja.ai.data.settings.AvatarQuality
+import com.pooja.ai.data.settings.PersonaMode
 import com.pooja.ai.data.settings.Personality
 import com.pooja.ai.data.settings.SettingsRepository
 import com.pooja.ai.data.voice.PoojaVoiceManager
@@ -66,11 +67,14 @@ fun SettingsScreen(
     val context = LocalContext.current
     val memoryViewModel: MemoryViewModel = viewModel()
     var personalityExpanded by remember { mutableStateOf(false) }
+    var personaExpanded by remember { mutableStateOf(false) }
     var defaultModelExpanded by remember { mutableStateOf(false) }
+    var voiceExpanded by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf("") }
 
     var ttsReady by remember { mutableStateOf(false) }
     var testManager by remember { mutableStateOf<PoojaVoiceManager?>(null) }
+    var availableVoices by remember { mutableStateOf<List<PoojaVoiceManager.VoiceOption>>(emptyList()) }
     var permissionTick by remember { mutableStateOf(0) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -111,13 +115,20 @@ fun SettingsScreen(
                 manager.configure(
                     settingsViewModel.voiceGender,
                     settingsViewModel.speechRate,
-                    settingsViewModel.voicePitch
+                    settingsViewModel.voicePitch,
+                    settingsViewModel.voiceName
                 )
                 testManager = manager
                 ttsReady = true
             }
         }
         onDispose { manager.shutdown() }
+    }
+
+    LaunchedEffect(ttsReady, settingsViewModel.voiceGender) {
+        if (ttsReady) {
+            availableVoices = testManager?.availableVoices().orEmpty()
+        }
     }
 
     BackHandler { onBack() }
@@ -276,6 +287,103 @@ fun SettingsScreen(
                         )
                     }
 
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Specific TTS Voice (optional)",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val selectedVoiceLabel = availableVoices
+                        .firstOrNull { it.name == settingsViewModel.voiceName }
+                        ?.label
+                        ?: settingsViewModel.voiceName.ifBlank {
+                            "Auto — Indian Female Hindi (अगर उपलब्ध हो)"
+                        }
+                    ExposedDropdownMenuBox(
+                        expanded = voiceExpanded,
+                        onExpandedChange = {
+                            if (availableVoices.isNotEmpty()) voiceExpanded = !voiceExpanded
+                            else feedback = "डिवाइस TTS से कोई Hindi/Indian voice नहीं मिली या इंजन लोड हो रहा है।"
+                        }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedVoiceLabel,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Installed Hindi / Indian Voice") },
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = voiceExpanded)
+                            },
+                            modifier = Modifier
+                                .menuAnchor()
+                                .fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        ExposedDropdownMenu(
+                            expanded = voiceExpanded,
+                            onDismissRequest = { voiceExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = "Auto (Recommended)",
+                                            fontWeight = if (settingsViewModel.voiceName.isBlank()) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                        Text(
+                                            text = "Indian Female Hindi चुनने की कोशिश; उपलब्ध न हो तो engine default",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    settingsViewModel.updateVoiceName("")
+                                    testManager?.configure(
+                                        settingsViewModel.voiceGender,
+                                        settingsViewModel.speechRate,
+                                        settingsViewModel.voicePitch,
+                                        ""
+                                    )
+                                    voiceExpanded = false
+                                    feedback = "Voice: Automatic (Indian Female Hindi)"
+                                }
+                            )
+                            availableVoices.forEach { option ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = option.label,
+                                            fontWeight = if (option.name == settingsViewModel.voiceName) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        settingsViewModel.updateVoiceName(option.name)
+                                        testManager?.configure(
+                                            settingsViewModel.voiceGender,
+                                            settingsViewModel.speechRate,
+                                            settingsViewModel.voicePitch,
+                                            option.name
+                                        )
+                                        voiceExpanded = false
+                                        feedback = "Voice चुनी गई: ${option.name} — Voice Test से सुनें"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (availableVoices.isEmpty()) {
+                            "इंजन लोड होने पर फ़ोन की असली TTS voices यहाँ दिखेंगी।"
+                        } else {
+                            "ये voices आपके फ़ोन के TTS engine से हैं; Voice Test से असली आवाज़ जाँचें।"
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
+
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Text(
@@ -317,7 +425,8 @@ fun SettingsScreen(
                             testManager?.configure(
                                 settingsViewModel.voiceGender,
                                 settingsViewModel.speechRate,
-                                settingsViewModel.voicePitch
+                                settingsViewModel.voicePitch,
+                                settingsViewModel.voiceName
                             )
                             testManager?.speak("नमस्ते! मैं पूजा हूँ। यह मेरी आवाज़ है।")
                         },
@@ -712,6 +821,70 @@ fun SettingsScreen(
                         }
                     }
 
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Conversation Persona (Adaptive Tone)",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    ExposedDropdownMenuBox(
+                        expanded = personaExpanded,
+                        onExpandedChange = { personaExpanded = !personaExpanded }
+                    ) {
+                        OutlinedTextField(
+                            value = settingsViewModel.personaMode.title,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Persona Mode") },
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = personaExpanded)
+                            },
+                            modifier = Modifier
+                                .menuAnchor()
+                                .fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        ExposedDropdownMenu(
+                            expanded = personaExpanded,
+                            onDismissRequest = { personaExpanded = false }
+                        ) {
+                            PersonaMode.values().forEach { item ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(
+                                                text = item.title,
+                                                fontWeight = if (item == settingsViewModel.personaMode) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                            Text(
+                                                text = item.shortDescription,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        settingsViewModel.updatePersonaMode(item)
+                                        personaExpanded = false
+                                        feedback = "Conversation Persona: ${item.title}"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = settingsViewModel.personaMode.shortDescription,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
+                    Text(
+                        text = "गंभीर, पेशेवर या भावनात्मक रूप से संवेदनशील बातचीत में रोमांस/फ्लर्ट अपने-आप बंद हो जाते हैं — भले कोई Persona चुना हो।",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
+
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -908,9 +1081,9 @@ fun SettingsScreen(
                                 try {
                                     context.packageManager
                                         .getPackageInfo(context.packageName, 0)
-                                        .versionName ?: "3.0.0"
+                                        .versionName ?: "5.1.0"
                                 } catch (e: Exception) {
-                                    "3.0.0"
+                                    "5.1.0"
                                 }
                             }
                             Text(

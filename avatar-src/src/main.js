@@ -14,7 +14,8 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { buildSchedule, VisemeTrack, DRIVEN_SHAPES } from './lipsync.js';
 import {
-  AVATAR_STATES, createAnimState, setAnimState, updateMood, breathCurve, updateBlink,
+  AVATAR_STATES, AVATAR_EXPRESSIONS, createAnimState, setAnimState, setAnimExpression,
+  updateMood, breathCurve, updateBlink,
   updateGaze, updateNod, computeBonePose, updateMouthEnvelope, computeFaceTargets,
   smoothFaceShapes, mouthWeightSum, clamp,
 } from './procedural.js';
@@ -23,7 +24,7 @@ import {
   presetFor, effectivePixelRatio, evaluatePerfWindow, applyMemoryTrim,
 } from './quality.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const MODEL_URL = './pooja_avatar.glb';
 const FOV = 28;
 const MODEL_VISIBLE_HEIGHT = 0.64;
@@ -857,6 +858,12 @@ function setState(state) {
   setAnimState(anim, next);
 }
 
+function setExpression(expression) {
+  if (app.disposed) return;
+  const next = typeof expression === 'string' ? expression : '';
+  setAnimExpression(anim, next);
+}
+
 function setConfig(cfg) {
   if (app.disposed || !cfg || typeof cfg !== 'object') return;
   if (typeof cfg.intensity === 'number' && isFinite(cfg.intensity)) {
@@ -877,6 +884,8 @@ function debugInfo() {
     paused: app.paused,
     quality: config.quality,
     state: anim.state,
+    expression: anim.expression,
+    expressions: AVATAR_EXPRESSIONS,
     width: app.width,
     height: app.height,
     ratio: app.renderer ? +app.renderer.getPixelRatio().toFixed(3) : 0,
@@ -925,6 +934,7 @@ function getRigInfo() {
 window.PoojaAvatar = {
   version: VERSION,
   setState,
+  setExpression,
   setSpeech,
   setConfig,
   setPaused,

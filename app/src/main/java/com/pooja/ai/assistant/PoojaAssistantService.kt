@@ -86,6 +86,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
     private var followUpListening = false
     private var lastPartial = ""
     private var speakingToken = 0
+    private var ttsFailed = false
     private var timeoutRunnable: Runnable? = null
 
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
@@ -118,6 +119,13 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
             override fun onSpeechError(utteranceId: String) {
                 PoojaAssistantState.onTtsFinished()
+                if (active && !paused && !destroyed) {
+                    ttsFailed = true
+                    updateMode(
+                        AssistantMode.ERROR,
+                        "आवाज़ (TTS) चल नहीं सकी — जवाब स्क्रीन पर लिखा है। Settings > Voice Settings में Voice Test करें।"
+                    )
+                }
             }
 
             override fun onSpeechStop(utteranceId: String?) {
@@ -227,7 +235,8 @@ class PoojaAssistantService : Service(), RecognitionListener {
         voice.configure(
             settings.getVoiceGender(),
             settings.getSpeechRate(),
-            settings.getVoicePitch()
+            settings.getVoicePitch(),
+            settings.getVoiceName()
         )
     }
 
@@ -376,6 +385,16 @@ class PoojaAssistantService : Service(), RecognitionListener {
         mode = newMode
         PoojaAssistantState.mode = newMode
         PoojaAssistantState.statusText = status
+        when (newMode) {
+            AssistantMode.LISTENING, AssistantMode.UNDERSTANDING, AssistantMode.THINKING ->
+                PoojaAssistantState.expression = AvatarExpressions.ATTENTIVE
+            AssistantMode.ERROR -> PoojaAssistantState.expression = AvatarExpressions.EMPATHETIC
+            AssistantMode.OFF, AssistantMode.WAKE_WORD -> PoojaAssistantState.expression = AvatarExpressions.NEUTRAL
+            AssistantMode.SPEAKING -> {
+                // Expression is selected from the real exchange in finishReply()
+                // and intentionally preserved while speaking.
+            }
+        }
         updateNotification()
     }
 
@@ -946,6 +965,10 @@ class PoojaAssistantService : Service(), RecognitionListener {
     ) {
         PoojaAssistantState.replyText = reply
         PoojaAssistantState.providerInfo = providerInfo
+        PoojaAssistantState.expression = ConversationToneAnalyzer.expressionFor(
+            PoojaAssistantState.userText,
+            reply
+        )
         serviceScope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -980,6 +1003,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
         }
         updateMode(AssistantMode.SPEAKING, "बोल रही हूँ...")
         val token = ++speakingToken
+        ttsFailed = false
         configureVoice()
         val speechText = MarkdownParser.toPlainSpeech(text).ifBlank { text }
         mainHandler.post {
@@ -987,7 +1011,13 @@ class PoojaAssistantService : Service(), RecognitionListener {
                 mainHandler.post {
                     if (token == speakingToken && active && !paused && !destroyed) {
                         try { bargeIn.stop() } catch (e: Exception) {}
-                        handleNextAction(next)
+                        if (ttsFailed) {
+                            // Keep the honest TTS error visible; do not continue as
+                            // if the reply had been spoken or auto-listen immediately.
+                            ttsFailed = false
+                        } else {
+                            handleNextAction(next)
+                        }
                     }
                 }
             }

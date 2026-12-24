@@ -94,6 +94,40 @@ enum class Personality(val title: String, val systemPrompt: String, val shortDes
     }
 }
 
+/**
+ * Manual conversation tone / adaptive persona. Distinct from [Personality]
+ * (which keeps the four base prompt styles): this chooses how the assistant
+ * adapts its warmth per turn. Serious/professional turns always override
+ * romance/flirting in [com.pooja.ai.assistant.ConversationToneAnalyzer].
+ */
+enum class PersonaMode(val title: String, val shortDescription: String) {
+    AUTO(
+        title = "Adaptive (Auto)",
+        shortDescription = "बात के मूड और संदर्भ के हिसाब से अपने-आप बदलती है — सामान्य, रोमांटिक, मस्ती, गंभीर या सहानुभूतिपूर्ण"
+    ),
+    NORMAL(
+        title = "Friendly / Normal",
+        shortDescription = "सामान्य, गर्मजोशी भरी और मददगार; बिना कारण रोमांस या फ्लर्ट नहीं"
+    ),
+    ROMANTIC(
+        title = "Romantic & Caring",
+        shortDescription = "प्यार भरी तारीफ़, अपनापन और शरारती अंदाज़ (सहमत वयस्क, गैर-स्पष्ट); गंभीर बातों में अपने-आप गंभीर"
+    ),
+    PLAYFUL(
+        title = "Playful & Flirty",
+        shortDescription = "चंचल, मज़ाकिया और हल्की छेड़; गंभीर या पेशेवर बातों में अपने-आप संजीदा"
+    ),
+    PROFESSIONAL(
+        title = "Professional",
+        shortDescription = "पेशेवर, स्पष्ट और काम पर केंद्रित — रोमांस/फ्लर्ट नहीं"
+    );
+
+    companion object {
+        fun fromName(name: String?): PersonaMode =
+            values().firstOrNull { it.name == name } ?: AUTO
+    }
+}
+
 enum class AvatarQuality(val prefValue: String, val label: String, val detail: String) {
     LOW(
         prefValue = "low",
@@ -193,6 +227,22 @@ class SettingsRepository(context: Context) {
 
     fun setPersonality(personality: Personality) {
         prefs.edit().putString(KEY_PERSONALITY, personality.name).apply()
+    }
+
+    fun getPersonaMode(): PersonaMode =
+        PersonaMode.fromName(prefs.getString(KEY_PERSONA_MODE, null))
+
+    fun setPersonaMode(mode: PersonaMode) {
+        prefs.edit().putString(KEY_PERSONA_MODE, mode.name).apply()
+    }
+
+    /** Explicit TTS voice name from the installed engine; blank = automatic Indian female Hindi. */
+    fun getVoiceName(): String = prefs.getString(KEY_VOICE_NAME, null)?.trim().orEmpty()
+
+    fun setVoiceName(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) prefs.edit().remove(KEY_VOICE_NAME).apply()
+        else prefs.edit().putString(KEY_VOICE_NAME, trimmed).apply()
     }
 
     fun getThemeMode(): String {
@@ -338,6 +388,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_PROVIDER = "provider"
         private const val KEY_CUSTOM_BASE_URL = "custom_base_url"
         private const val KEY_PERSONALITY = "personality"
+        private const val KEY_PERSONA_MODE = "persona_mode"
+        private const val KEY_VOICE_NAME = "voice_name"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_VOICE_GENDER = "voice_gender"
         private const val KEY_SPEECH_RATE = "speech_rate"

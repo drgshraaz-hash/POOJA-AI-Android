@@ -127,6 +127,7 @@ private fun AvatarWebViewInstance(
         mutableStateOf(!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
     val lastSentMode = remember { mutableStateOf<String?>(null) }
+    val lastSentExpression = remember { mutableStateOf<String?>(null) }
 
     fun runJs(script: String) {
         val wv = webViewRef.value ?: return
@@ -232,7 +233,8 @@ private fun AvatarWebViewInstance(
         runtime.ttsText,
         runtime.ttsRate,
         runtime.ttsRangeStart,
-        runtime.ttsRangeEnd
+        runtime.ttsRangeEnd,
+        runtime.expression
     ) {
         if (!ready.value) return@LaunchedEffect
         if (paused.value) {
@@ -241,6 +243,10 @@ private fun AvatarWebViewInstance(
         if (lastSentMode.value != runtime.mode) {
             lastSentMode.value = runtime.mode
             runJs("window.PoojaAvatar && PoojaAvatar.setState(${jsQuote(runtime.mode)})")
+        }
+        if (lastSentExpression.value != runtime.expression) {
+            lastSentExpression.value = runtime.expression
+            runJs("window.PoojaAvatar && PoojaAvatar.setExpression(${jsQuote(runtime.expression)})")
         }
         val speechJson = buildString {
             append("{\"active\":").append(runtime.ttsActive)
