@@ -7,8 +7,9 @@
   "scripts": {
     "build": "bun build src/main.js --outfile ../app/src/main/assets/avatar/avatar.js --format=iife --minify --target=browser",
     "test:unit": "bun run test/lipsync.test.mjs && bun run test/procedural.test.mjs && bun run test/quality.test.mjs && bun run test/rig.test.mjs",
+    "test:runtime": "bun run test/runtime.test.mjs",
     "test:asset": "bun run test/asset.test.mjs",
-    "test": "bun run build && bun run test:unit && bun run test:asset && bun run test/bundle.smoke.mjs",
+    "test": "bun run build && bun run test:unit && bun run test:runtime && bun run test:asset && bun run test/bundle.smoke.mjs",
     "check": "bun run test"
   },
   "dependencies": {
