@@ -60,6 +60,10 @@ if (!String(calls[0][1]).includes('canvas element missing')) {
 }
 if (info.quality !== 'low') throw new Error('quality query param not applied: ' + info.quality);
 if (info.failed !== true || info.ready !== false) throw new Error('expected failed fallback state');
+if (info.webgl !== false || info.webgl2 !== false || info.glbLoaded !== false ||
+    info.morphTargetsDetected !== false || !String(info.lastError).includes('canvas element missing')) {
+  throw new Error('diagnostics debugInfo fields invalid: ' + JSON.stringify(info));
+}
 if (info.state !== 'listening') throw new Error('setState not applied');
 if (info.speechActive !== false || info.speechSession !== 1 || info.speechSeq !== 2) {
   throw new Error('speech state not applied: ' + JSON.stringify(info));

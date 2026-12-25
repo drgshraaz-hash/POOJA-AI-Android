@@ -18,12 +18,15 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.pooja.ai.MainActivity
 import com.pooja.ai.data.local.PoojaDatabase
+import com.pooja.ai.data.localai.LocalAiManager
 import com.pooja.ai.data.repository.AiTurn
 import com.pooja.ai.data.repository.ConversationRepository
 import com.pooja.ai.data.repository.SmartAiRouter
+import com.pooja.ai.data.settings.AiProvider
 import com.pooja.ai.data.settings.SettingsRepository
 import com.pooja.ai.data.voice.PoojaVoiceManager
 import com.pooja.ai.data.voice.VoicePlaybackListener
@@ -56,6 +59,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
         private const val CHANNEL_ID = "pooja_assistant_channel"
         private const val NOTIFICATION_ID = 1101
+        private const val TAG = "PoojaVoice"
     }
 
     private enum class NextAction { WAKE, LISTEN_CONTINUOUS, LISTEN_CONFIRM, LISTEN_CHOICE, STANDBY }
@@ -64,6 +68,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
     private lateinit var voice: PoojaVoiceManager
     private lateinit var processor: PhoneCommandProcessor
     private lateinit var router: SmartAiRouter
+    private lateinit var localAiManager: LocalAiManager
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val db by lazy { PoojaDatabase.getDatabase(this) }
@@ -80,6 +85,15 @@ class PoojaAssistantService : Service(), RecognitionListener {
     private var usingOnDevice = false
     private var onDeviceFallbackTried = false
     private var suppressCallbacks = false
+    /** Invalidate stale completion callbacks from older recognizer sessions. */
+    private var recognizerToken = 0L
+    private var startToken = 0
+    private var restartToken = 0
+    private var scheduledStartRunnable: Runnable? = null
+    private var scheduledRestartRunnable: Runnable? = null
+    private var timeoutRunnable: Runnable? = null
+    private var endOfSpeechRunnable: Runnable? = null
+    private var recognizerBusyCount = 0
 
     private var pendingAction: PendingAction? = null
     private var expectingConfirmation = false
@@ -87,7 +101,6 @@ class PoojaAssistantService : Service(), RecognitionListener {
     private var lastPartial = ""
     private var speakingToken = 0
     private var ttsFailed = false
-    private var timeoutRunnable: Runnable? = null
 
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -95,7 +108,8 @@ class PoojaAssistantService : Service(), RecognitionListener {
         super.onCreate()
         settings = SettingsRepository(this)
         processor = PhoneCommandProcessor(this)
-        router = SmartAiRouter(settings)
+        localAiManager = LocalAiManager(this)
+        router = SmartAiRouter(settings, localAiManager = localAiManager)
         voice = PoojaVoiceManager(this) { success ->
             if (success) {
                 mainHandler.post { configureVoice() }
@@ -106,6 +120,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
         // PoojaVoiceManager delivers these callbacks on the main thread.
         voice.playbackListener = object : VoicePlaybackListener {
             override fun onSpeechStart(utteranceId: String, text: String) {
+                Log.d(TAG, "tts start utterance=$utteranceId chars=${text.length}")
                 PoojaAssistantState.onTtsStart(text, voice.currentSpeechRate)
             }
 
@@ -114,6 +129,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
             }
 
             override fun onSpeechMode(utteranceId: String, mode: String) {
+                Log.d(TAG, "tts mode utterance=$utteranceId mode=$mode")
                 PoojaAssistantState.onTtsMode(mode)
             }
 
@@ -122,13 +138,16 @@ class PoojaAssistantService : Service(), RecognitionListener {
             }
 
             override fun onSpeechDone(utteranceId: String) {
+                Log.d(TAG, "tts done utterance=$utteranceId")
                 PoojaAssistantState.onTtsFinished()
             }
 
             override fun onSpeechError(utteranceId: String) {
+                Log.w(TAG, "tts error utterance=$utteranceId")
                 PoojaAssistantState.onTtsFinished()
                 if (active && !paused && !destroyed) {
                     ttsFailed = true
+                    recordError("TTS playback failed ($utteranceId)")
                     updateMode(
                         AssistantMode.ERROR,
                         "आवाज़ (TTS) चल नहीं सकी — जवाब स्क्रीन पर लिखा है। Settings > Voice Settings में Voice Test करें।"
@@ -137,6 +156,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
             }
 
             override fun onSpeechStop(utteranceId: String?) {
+                Log.d(TAG, "tts stop utterance=$utteranceId")
                 PoojaAssistantState.onTtsFinished()
             }
         }
@@ -215,9 +235,8 @@ class PoojaAssistantService : Service(), RecognitionListener {
     override fun onDestroy() {
         destroyed = true
         active = false
-        mainHandler.removeCallbacksAndMessages(null)
-        timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-        timeoutRunnable = null
+        logRecognition("destroy")
+        cancelScheduledRecognition()
         speakingToken++
         try { bargeIn.stop() } catch (e: Exception) {}
         try { voice.stop() } catch (e: Exception) {}
@@ -361,8 +380,13 @@ class PoojaAssistantService : Service(), RecognitionListener {
                 override fun onAvailable(network: Network) {
                     mainHandler.post {
                         PoojaAssistantState.online = true
-                        if (active && !paused && mode == AssistantMode.ERROR && settings.isWakeWordEnabled()) {
-                            startWakeListening()
+                        if (isInitialized() && active && !paused && !destroyed && mode == AssistantMode.ERROR) {
+                            Log.d(TAG, "network available — retrying recognition")
+                            if (settings.isWakeWordEnabled()) {
+                                startWakeListening()
+                            } else if (settings.isContinuousConversation()) {
+                                startCommandListening(followUp = true)
+                            }
                         }
                     }
                 }
@@ -396,6 +420,38 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
     // ===================== state helpers =====================
 
+    private fun recordError(message: String) {
+        PoojaAssistantState.lastError = message
+        Log.w(TAG, "error: $message")
+    }
+
+    private fun logRecognition(event: String, detail: String = "") {
+        val continuous = if (::settings.isInitialized) settings.isContinuousConversation() else false
+        val line = "recognition[$event] mode=$mode active=$active paused=$paused destroyed=$destroyed " +
+            "session=$recognizerToken continuous=$continuous " +
+            "recognizerActive=${PoojaAssistantState.recognitionActive}" +
+            if (detail.isBlank()) "" else " $detail"
+        Log.d(TAG, line)
+        PoojaAssistantState.lastRecognizerEvent = if (detail.isBlank()) event else "$event ($detail)"
+    }
+
+    private fun errorName(error: Int): String = when (error) {
+        SpeechRecognizer.ERROR_AUDIO -> "ERROR_AUDIO"
+        SpeechRecognizer.ERROR_CLIENT -> "ERROR_CLIENT"
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "ERROR_INSUFFICIENT_PERMISSIONS"
+        SpeechRecognizer.ERROR_NETWORK -> "ERROR_NETWORK"
+        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "ERROR_NETWORK_TIMEOUT"
+        SpeechRecognizer.ERROR_NO_MATCH -> "ERROR_NO_MATCH"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "ERROR_RECOGNIZER_BUSY"
+        SpeechRecognizer.ERROR_SERVER -> "ERROR_SERVER"
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "ERROR_SPEECH_TIMEOUT"
+        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "ERROR_LANGUAGE_NOT_SUPPORTED"
+        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "ERROR_LANGUAGE_UNAVAILABLE"
+        SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "ERROR_TOO_MANY_REQUESTS"
+        SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "ERROR_SERVER_DISCONNECTED"
+        else -> "ERROR_$error"
+    }
+
     /** True only while a real SpeechRecognizer session is running (startListening succeeded). */
     private fun setRecognitionActive(activeNow: Boolean) {
         if (PoojaAssistantState.recognitionActive != activeNow) {
@@ -405,6 +461,9 @@ class PoojaAssistantService : Service(), RecognitionListener {
     }
 
     private fun updateMode(newMode: AssistantMode, status: String) {
+        if (mode != newMode) {
+            Log.d(TAG, "mode ${mode} -> $newMode")
+        }
         mode = newMode
         PoojaAssistantState.mode = newMode
         // Every mode transition invalidates the prior recognizer session; beginRecognition()
@@ -424,9 +483,33 @@ class PoojaAssistantService : Service(), RecognitionListener {
         updateNotification()
     }
 
+    private fun removeRunnable(r: Runnable?) {
+        if (r != null) mainHandler.removeCallbacks(r)
+    }
+
     private fun clearTimeout() {
-        timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        removeRunnable(timeoutRunnable)
         timeoutRunnable = null
+        removeRunnable(endOfSpeechRunnable)
+        endOfSpeechRunnable = null
+    }
+
+    /** Cancels only our scheduled recognizer start/restart/timeout work (never unrelated callbacks). */
+    private fun cancelScheduledRecognition() {
+        startToken++
+        restartToken++
+        removeRunnable(scheduledStartRunnable)
+        scheduledStartRunnable = null
+        removeRunnable(scheduledRestartRunnable)
+        scheduledRestartRunnable = null
+        clearTimeout()
+    }
+
+    private fun cancelActiveRecognizerForTransition(reason: String) {
+        setRecognitionActive(false)
+        suppressCallbacks = true
+        try { recognizer?.cancel() } catch (e: Exception) {}
+        logRecognition("cancel", "reason=$reason")
     }
 
     // ===================== recognizer =====================
@@ -456,9 +539,11 @@ class PoojaAssistantService : Service(), RecognitionListener {
             } else {
                 "Android Speech Recognizer"
             }
+            Log.d(TAG, "recognizer created info=${PoojaAssistantState.recognizerInfo}")
         } catch (e: Exception) {
             recognizer = null
             usingOnDevice = false
+            Log.e(TAG, "recognizer create failed: ${e.javaClass.simpleName}: ${e.localizedMessage}")
         }
     }
 
@@ -473,6 +558,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
         }
         recognizer = null
         usingOnDevice = false
+        logRecognition("recognizer_destroyed")
     }
 
     private fun recreateStandardRecognizer() {
@@ -491,8 +577,10 @@ class PoojaAssistantService : Service(), RecognitionListener {
             recognizer = SpeechRecognizer.createSpeechRecognizer(this)
             recognizer?.setRecognitionListener(this)
             PoojaAssistantState.recognizerInfo = "Android Speech Recognizer"
+            Log.d(TAG, "recreated standard SpeechRecognizer after on-device failure")
         } catch (e: Exception) {
             recognizer = null
+            Log.e(TAG, "standard recognizer recreate failed: ${e.localizedMessage}")
         }
     }
 
@@ -516,42 +604,77 @@ class PoojaAssistantService : Service(), RecognitionListener {
         }
     }
 
+    /**
+     * Starts exactly one finite recognition session after a short cancel-settle
+     * delay. All older pending starts/restarts/timeouts are invalidated by tokens,
+     * so stale callbacks cannot spawn duplicate SpeechRecognizer sessions.
+     */
     private fun beginRecognition(targetMode: AssistantMode, followUp: Boolean = false) {
-        if (!active || paused || destroyed) return
+        if (!active || paused || destroyed) {
+            logRecognition("begin_ignored", "target=$targetMode")
+            return
+        }
         if (!AssistantLauncher.hasMicPermission(this)) {
+            recordError("RECORD_AUDIO permission missing")
             updateMode(AssistantMode.ERROR, "Microphone permission नहीं है।")
             return
         }
-        mainHandler.removeCallbacksAndMessages(null)
-        clearTimeout()
+        cancelScheduledRecognition()
         followUpListening = followUp
-        suppressCallbacks = true
-        // Between now and the delayed startListening() no microphone recognition is running.
         setRecognitionActive(false)
-        try {
-            recognizer?.cancel()
-        } catch (e: Exception) {
-            // ignore
-        }
-        mainHandler.postDelayed({
-            if (!active || paused || destroyed || mode != targetMode) return@postDelayed
+        suppressCallbacks = true
+        recognizerBusyCount = 0
+        try { recognizer?.cancel() } catch (e: Exception) {}
+        val token = startToken
+        logRecognition("begin_scheduled", "target=$targetMode followUp=$followUp")
+        val runnable = Runnable {
+            if (token != startToken) {
+                Log.d(TAG, "recognition[start_ignored] stale token=$token current=$startToken")
+                return@Runnable
+            }
+            scheduledStartRunnable = null
+            if (!active || paused || destroyed || mode != targetMode) {
+                logRecognition("start_aborted", "target=$targetMode current=$mode")
+                return@Runnable
+            }
             ensureRecognizer()
-            suppressCallbacks = false
+            val rec = recognizer
+            if (rec == null) {
+                recordError("SpeechRecognizer unavailable")
+                scheduleRecognitionRestart(targetMode, 1200, followUp)
+                return@Runnable
+            }
             lastPartial = ""
+            recognizerToken++
+            suppressCallbacks = false
             try {
-                recognizer?.startListening(buildRecognizerIntent(targetMode == AssistantMode.WAKE_WORD, followUp))
+                rec.startListening(buildRecognizerIntent(targetMode == AssistantMode.WAKE_WORD, followUp))
                 // Only a successful startListening() means recognition is truly active.
                 setRecognitionActive(true)
-                scheduleListenTimeout(targetMode, followUp)
+                recognizerBusyCount = 0
+                Log.d(TAG, "recognition[started] session=$recognizerToken target=$targetMode followUp=$followUp onDevice=$usingOnDevice")
+                PoojaAssistantState.lastRecognizerEvent = "listening_started"
+                scheduleListenTimeout(targetMode, followUp, token, recognizerToken)
             } catch (e: Exception) {
                 suppressCallbacks = false
                 setRecognitionActive(false)
-                onRecognitionProblem(targetMode, lookForWake = targetMode == AssistantMode.WAKE_WORD)
+                Log.e(TAG, "recognition[start_failed] ${e.javaClass.simpleName}: ${e.localizedMessage}")
+                recordError("startListening failed: ${e.localizedMessage ?: e.javaClass.simpleName}")
+                if (targetMode == AssistantMode.WAKE_WORD || targetMode == AssistantMode.LISTENING) {
+                    scheduleRecognitionRestart(targetMode, 800, followUp)
+                }
             }
-        }, 220)
+        }
+        scheduledStartRunnable = runnable
+        mainHandler.postDelayed(runnable, 220)
     }
 
-    private fun scheduleListenTimeout(targetMode: AssistantMode, followUp: Boolean) {
+    private fun scheduleListenTimeout(
+        targetMode: AssistantMode,
+        followUp: Boolean,
+        startTokenAtStart: Int,
+        sessionAtStart: Long
+    ) {
         clearTimeout()
         val timeoutMs = when {
             targetMode == AssistantMode.WAKE_WORD -> 15000L
@@ -559,15 +682,23 @@ class PoojaAssistantService : Service(), RecognitionListener {
             else -> 13000L
         }
         val runnable = Runnable {
+            if (startTokenAtStart != startToken || sessionAtStart != recognizerToken) return@Runnable
             if (!active || paused || destroyed || mode != targetMode) return@Runnable
+            timeoutRunnable = null
             if (targetMode == AssistantMode.LISTENING && lastPartial.isNotBlank()) {
                 val partial = lastPartial
                 lastPartial = ""
                 suppressCallbacks = true
+                setRecognitionActive(false)
                 try { recognizer?.cancel() } catch (e: Exception) {}
+                logRecognition("timeout_finalize_partial", "session=$sessionAtStart")
                 handleFinalTranscript(partial)
             } else {
                 setRecognitionActive(false)
+                suppressCallbacks = true
+                try { recognizer?.cancel() } catch (e: Exception) {}
+                logRecognition("listen_timeout", "session=$sessionAtStart target=$targetMode")
+                PoojaAssistantState.lastRecognizerEvent = "listen_timeout"
                 onRecognitionProblem(targetMode, lookForWake = targetMode == AssistantMode.WAKE_WORD)
             }
         }
@@ -575,126 +706,202 @@ class PoojaAssistantService : Service(), RecognitionListener {
         mainHandler.postDelayed(runnable, timeoutMs)
     }
 
-    /** Schedules (or replaces) a restart of recognition in [targetMode]. */
-    private fun scheduleRecognitionRestart(targetMode: AssistantMode, delayMs: Long) {
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.postDelayed({
-            if (!active || paused || destroyed) return@postDelayed
+    private fun scheduleEndOfSpeechRecovery(targetMode: AssistantMode, sessionAtStart: Long) {
+        removeRunnable(endOfSpeechRunnable)
+        val runnable = Runnable {
+            if (sessionAtStart != recognizerToken) return@Runnable
+            if (!active || paused || destroyed || mode != targetMode) return@Runnable
+            endOfSpeechRunnable = null
+            if (PoojaAssistantState.recognitionActive) {
+                setRecognitionActive(false)
+                suppressCallbacks = true
+                try { recognizer?.cancel() } catch (e: Exception) {}
+                if (targetMode == AssistantMode.LISTENING && lastPartial.isNotBlank()) {
+                    val partial = lastPartial
+                    lastPartial = ""
+                    logRecognition("end_of_speech_finalize_partial", "session=$sessionAtStart")
+                    PoojaAssistantState.lastRecognizerEvent = "end_of_speech_partial"
+                    handleFinalTranscript(partial)
+                } else {
+                    logRecognition("end_of_speech_no_result", "session=$sessionAtStart target=$targetMode")
+                    PoojaAssistantState.lastRecognizerEvent = "end_of_speech_no_result"
+                    onRecognitionProblem(targetMode, lookForWake = targetMode == AssistantMode.WAKE_WORD)
+                }
+            }
+        }
+        endOfSpeechRunnable = runnable
+        mainHandler.postDelayed(runnable, 3500L)
+    }
+
+    /** Schedules (or replaces) exactly one restart of recognition in [targetMode]. */
+    private fun scheduleRecognitionRestart(
+        targetMode: AssistantMode,
+        delayMs: Long,
+        followUpOverride: Boolean? = null
+    ) {
+        if (!active || paused || destroyed) return
+        cancelScheduledRecognition()
+        suppressCallbacks = true
+        setRecognitionActive(false)
+        try { recognizer?.cancel() } catch (e: Exception) {}
+        val followUp = followUpOverride ?: followUpListening
+        val token = restartToken
+        logRecognition("restart_scheduled", "target=$targetMode delay=${delayMs}ms followUp=$followUp")
+        val runnable = Runnable {
+            if (token != restartToken) {
+                Log.d(TAG, "recognition[restart_ignored] stale token=$token current=$restartToken")
+                return@Runnable
+            }
+            scheduledRestartRunnable = null
+            if (!active || paused || destroyed) return@Runnable
+            logRecognition("restart_firing", "target=$targetMode")
             if (targetMode == AssistantMode.WAKE_WORD) {
                 if (settings.isWakeWordEnabled()) {
+                    PoojaAssistantState.recognizerRestartCount += 1
                     updateMode(AssistantMode.WAKE_WORD, "Wake Word का इंतज़ार: \"Hey DREAM\" / \"सुनो ड्रीम\"")
                     beginRecognition(AssistantMode.WAKE_WORD)
                 } else {
                     standby()
                 }
             } else {
-                updateMode(AssistantMode.LISTENING, "सुन रही हूँ...")
-                beginRecognition(AssistantMode.LISTENING, followUp = followUpListening)
+                PoojaAssistantState.recognizerRestartCount += 1
+                updateMode(
+                    AssistantMode.LISTENING,
+                    if (followUp) "और कुछ? बोलिए, मैं सुन रही हूँ..." else "सुन रही हूँ..."
+                )
+                beginRecognition(AssistantMode.LISTENING, followUp = followUp)
             }
-        }, delayMs)
+        }
+        scheduledRestartRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs.coerceAtLeast(50L))
     }
 
     private fun onRecognitionProblem(targetMode: AssistantMode, lookForWake: Boolean) {
         if (!active || paused || destroyed) return
         setRecognitionActive(false)
         suppressCallbacks = true
-        if (targetMode == AssistantMode.WAKE_WORD) {
-            if (settings.isWakeWordEnabled()) {
-                scheduleRecognitionRestart(AssistantMode.WAKE_WORD, if (PoojaAssistantState.online) 700L else 2500L)
-            } else {
-                standby()
-            }
-            return
-        }
-        // Listening mode problem / silence
-        val hadSpeech = lastPartial.isNotBlank()
-        lastPartial = ""
-        if (hadSpeech) {
-            // handled elsewhere; safety net
-        }
-        if (expectingConfirmation && pendingAction != null) {
-            finishReply(
-                "मुझे समझ नहीं आया। कृपया 'हाँ' या 'नहीं' बोलिए, या स्क्रीन पर Confirm/Cancel दबाइए।",
-                "Confirmation",
-                nextOverride = NextAction.LISTEN_CONFIRM
-            )
-            return
-        }
-        if (processor.hasPendingChoice()) {
-            processor.clearPendingChoice()
-        }
-        if (followUpListening && !hadSpeech) {
-            // Follow-up window ended with silence: go back to wake word silently.
-            if (settings.isWakeWordEnabled()) {
-                startWakeListening()
-            } else {
-                standby()
-            }
-            return
-        }
-        finishReply(
-            "मुझे कुछ सुनाई नहीं दिया। \"Hey DREAM\" या \"सुनो ड्रीम\" बोलकर फिर बोलिए।",
-            "Speech Recognition",
-            nextOverride = NextAction.WAKE
+        logRecognition("problem", "target=$targetMode lookForWake=$lookForWake partial=${lastPartial.isNotBlank()}")
+        val action = VoiceRuntimePolicy.problemAction(
+            targetWakeWord = targetMode == AssistantMode.WAKE_WORD,
+            hasPartial = lastPartial.isNotBlank(),
+            hasPendingConfirmation = expectingConfirmation && pendingAction != null,
+            hasPendingChoice = processor.hasPendingChoice(),
+            continuousConversation = settings.isContinuousConversation(),
+            followUp = followUpListening,
+            wakeWordEnabled = settings.isWakeWordEnabled()
         )
+        when (action) {
+            VoiceRuntimePolicy.ProblemAction.FINALIZE_PARTIAL -> {
+                val partial = lastPartial
+                lastPartial = ""
+                logRecognition("problem_finalize_partial", "chars=${partial.length}")
+                handleFinalTranscript(partial)
+            }
+            VoiceRuntimePolicy.ProblemAction.RESTART_WAKE -> {
+                PoojaAssistantState.lastRecognizerEvent = if (targetMode == AssistantMode.WAKE_WORD) "wake_problem" else "followup_problem"
+                scheduleRecognitionRestart(AssistantMode.WAKE_WORD, if (PoojaAssistantState.online) 700L else 2500L)
+            }
+            VoiceRuntimePolicy.ProblemAction.RESTART_LISTEN -> {
+                // Continuous conversation / confirmation / pending choice must
+                // survive silence, no-match and timeouts without an apology.
+                val delay = if (PoojaAssistantState.online) 450L else 2500L
+                PoojaAssistantState.lastRecognizerEvent = when {
+                    expectingConfirmation && pendingAction != null -> "confirm_listen_restart"
+                    processor.hasPendingChoice() -> "choice_listen_restart"
+                    else -> "continuous_listen_restart"
+                }
+                scheduleRecognitionRestart(AssistantMode.LISTENING, delay, followUpOverride = true)
+            }
+            VoiceRuntimePolicy.ProblemAction.STANDBY -> standby()
+            VoiceRuntimePolicy.ProblemAction.APOLOGIZE_WAKE -> finishReply(
+                "मुझे कुछ सुनाई नहीं दिया। \"Hey DREAM\" या \"सुनो ड्रीम\" बोलकर फिर बोलिए।",
+                "Speech Recognition",
+                nextOverride = NextAction.WAKE
+            )
+        }
     }
 
     private fun handleRecognizerError(error: Int) {
         if (!active || paused || destroyed) return
         setRecognitionActive(false)
-        if (usingOnDevice && !onDeviceFallbackTried) {
-            val shouldFallback = error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
-                error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
-                error == SpeechRecognizer.ERROR_NETWORK ||
-                error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
-                error == SpeechRecognizer.ERROR_SERVER ||
-                error == SpeechRecognizer.ERROR_AUDIO ||
-                error == SpeechRecognizer.ERROR_CLIENT
-            if (shouldFallback) {
-                val currentMode = mode
-                recreateStandardRecognizer()
-                if (currentMode == AssistantMode.WAKE_WORD) {
-                    scheduleRecognitionRestart(AssistantMode.WAKE_WORD, 350)
-                } else if (currentMode == AssistantMode.LISTENING) {
-                    scheduleRecognitionRestart(AssistantMode.LISTENING, 350)
+        suppressCallbacks = true
+        clearTimeout()
+        val currentMode = mode
+        val name = errorName(error)
+        Log.w(TAG, "recognition[error] $name ($error) mode=$currentMode session=$recognizerToken")
+        PoojaAssistantState.lastRecognizerEvent = "error_$name"
+        if (currentMode != AssistantMode.WAKE_WORD && currentMode != AssistantMode.LISTENING) {
+            // Late error from a recognizer session we already cancelled during TTS/thinking.
+            logRecognition("error_ignored", "mode=$currentMode error=$name")
+            return
+        }
+        val targetMode = if (currentMode == AssistantMode.WAKE_WORD) AssistantMode.WAKE_WORD else AssistantMode.LISTENING
+
+        if (usingOnDevice && !onDeviceFallbackTried && VoiceRuntimePolicy.shouldFallbackFromOnDevice(error)) {
+            Log.w(TAG, "on-device recognizer error $name — falling back to standard recognizer")
+            PoojaAssistantState.lastRecognizerEvent = "on_device_fallback_$name"
+            recreateStandardRecognizer()
+            scheduleRecognitionRestart(targetMode, 350)
+            return
+        }
+
+        when {
+            VoiceRuntimePolicy.isSilenceError(error) -> {
+                // Normal finite-session end conditions; recover without permanent failure.
+                onRecognitionProblem(targetMode, lookForWake = targetMode == AssistantMode.WAKE_WORD)
+                return
+            }
+            VoiceRuntimePolicy.isBusyError(error) || VoiceRuntimePolicy.isAudioOrClientError(error) -> {
+                recognizerBusyCount += 1
+                recordError("Recognizer $name (${recognizerBusyCount})")
+                if (VoiceRuntimePolicy.shouldRecreateRecognizer(error, recognizerBusyCount)) {
+                    if (usingOnDevice && !onDeviceFallbackTried) recreateStandardRecognizer() else destroyRecognizer()
+                    recognizerBusyCount = 0
                 }
-                return
-            }
-        }
-        if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-            if (mode == AssistantMode.LISTENING && lastPartial.isNotBlank()) {
-                val partial = lastPartial
-                lastPartial = ""
-                handleFinalTranscript(partial)
-                return
-            }
-            if (mode == AssistantMode.LISTENING) {
-                onRecognitionProblem(AssistantMode.LISTENING, false)
-                return
-            }
-            if (mode == AssistantMode.WAKE_WORD) {
-                onRecognitionProblem(AssistantMode.WAKE_WORD, true)
-                return
-            }
-        }
-        if (error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
-            error == SpeechRecognizer.ERROR_SERVER
-        ) {
-            PoojaAssistantState.online = processor.isOnline()
-            if (!PoojaAssistantState.online) {
-                // Offline and no usable offline recognizer: wait for connectivity instead of looping.
-                suppressCallbacks = true
-                updateMode(
-                    AssistantMode.ERROR,
-                    "Offline Speech Recognition उपलब्ध नहीं। फोन की Settings में Google Hindi offline speech model install करें, या इंटरनेट चालू होने का इंतज़ार करें।"
+                scheduleRecognitionRestart(
+                    targetMode,
+                    VoiceRuntimePolicy.errorRetryDelayMs(error, PoojaAssistantState.online)
                 )
                 return
             }
-        }
-        if (mode == AssistantMode.WAKE_WORD) {
-            onRecognitionProblem(AssistantMode.WAKE_WORD, true)
-        } else if (mode == AssistantMode.LISTENING) {
-            onRecognitionProblem(AssistantMode.LISTENING, false)
+            VoiceRuntimePolicy.isNetworkError(error) -> {
+                PoojaAssistantState.online = processor.isOnline()
+                if (!PoojaAssistantState.online) {
+                    recordError("Offline: network speech recognition unavailable ($name)")
+                    updateMode(
+                        AssistantMode.ERROR,
+                        "Offline Speech Recognition उपलब्ध नहीं। फोन की Settings में Google Hindi offline speech model install करें, या इंटरनेट का इंतज़ार करें। (Auto-retry चालू है)"
+                    )
+                } else {
+                    recordError("Speech recognition network/server error ($name)")
+                }
+                scheduleRecognitionRestart(
+                    targetMode,
+                    VoiceRuntimePolicy.errorRetryDelayMs(error, PoojaAssistantState.online)
+                )
+                return
+            }
+            VoiceRuntimePolicy.isPermissionError(error) -> {
+                recordError("SpeechRecognizer permission denied")
+                updateMode(AssistantMode.ERROR, "Microphone permission नहीं है।")
+                return
+            }
+            VoiceRuntimePolicy.isLanguageError(error) -> {
+                recordError("Recognizer language unavailable ($name)")
+                updateMode(
+                    AssistantMode.ERROR,
+                    "हिंदी Speech Recognition इस डिवाइस पर उपलब्ध नहीं है। Google Speech / offline Hindi model जाँचें।"
+                )
+                return
+            }
+            else -> {
+                recordError("Recognizer error $name")
+                scheduleRecognitionRestart(
+                    targetMode,
+                    VoiceRuntimePolicy.errorRetryDelayMs(error, PoojaAssistantState.online)
+                )
+                return
+            }
         }
     }
 
@@ -702,10 +909,13 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
     override fun onReadyForSpeech(params: Bundle?) {
         if (suppressCallbacks) return
+        logRecognition("ready_for_speech", "session=$recognizerToken")
     }
 
     override fun onBeginningOfSpeech() {
         if (suppressCallbacks) return
+        logRecognition("beginning_of_speech", "session=$recognizerToken")
+        PoojaAssistantState.lastRecognizerEvent = "speech_detected"
     }
 
     override fun onRmsChanged(rmsdB: Float) {}
@@ -714,23 +924,38 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
     override fun onEndOfSpeech() {
         if (suppressCallbacks) return
+        logRecognition("end_of_speech", "session=$recognizerToken mode=$mode")
+        PoojaAssistantState.lastRecognizerEvent = "end_of_speech"
+        if (mode == AssistantMode.WAKE_WORD || mode == AssistantMode.LISTENING) {
+            // Results normally follow immediately; if the recognizer stalls, recover
+            // into a fresh finite session (never leave the microphone logically dead).
+            scheduleEndOfSpeechRecovery(mode, recognizerToken)
+        }
     }
 
     override fun onError(error: Int) {
-        if (suppressCallbacks) return
+        if (suppressCallbacks) {
+            Log.d(TAG, "recognition[stale_error_ignored] ${errorName(error)}")
+            return
+        }
         clearTimeout()
         setRecognitionActive(false)
         handleRecognizerError(error)
     }
 
     override fun onResults(results: Bundle?) {
-        if (suppressCallbacks) return
+        if (suppressCallbacks) {
+            Log.d(TAG, "recognition[stale_results_ignored] session=$recognizerToken")
+            return
+        }
         clearTimeout()
         setRecognitionActive(false)
         val texts = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+        logRecognition("results", "session=$recognizerToken count=${texts.size} mode=$mode")
         if (mode == AssistantMode.WAKE_WORD) {
             val (detected, remainder) = detectWakeWord(texts)
             if (detected) {
+                PoojaAssistantState.lastRecognizerEvent = "wake_detected"
                 if (remainder.isBlank()) {
                     startCommandListening(followUp = false)
                 } else {
@@ -744,8 +969,10 @@ class PoojaAssistantService : Service(), RecognitionListener {
             val spoken = texts.firstOrNull { it.isNotBlank() } ?: lastPartial
             lastPartial = ""
             if (spoken.isBlank()) {
+                PoojaAssistantState.lastRecognizerEvent = "empty_result"
                 onRecognitionProblem(AssistantMode.LISTENING, false)
             } else {
+                PoojaAssistantState.lastRecognizerEvent = "transcript_received"
                 handleFinalTranscript(spoken)
             }
         }
@@ -758,23 +985,34 @@ class PoojaAssistantService : Service(), RecognitionListener {
             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             ?.firstOrNull { it.isNotBlank() }
             ?: return
+        if (partial != lastPartial) {
+            logRecognition("partial", "chars=${partial.length} session=$recognizerToken")
+        }
         lastPartial = partial
         PoojaAssistantState.userText = partial
-        // Reset timeout as the user is still speaking.
+        PoojaAssistantState.lastRecognizerEvent = "partial_result"
+        // Reset timeout as the user is still speaking; cancel any end-of-speech guard.
         clearTimeout()
         val timeoutMs = if (followUpListening) 9000L else 13000L
         val targetMode = mode
+        val token = startToken
+        val session = recognizerToken
         val runnable = Runnable {
+            if (token != startToken || session != recognizerToken) return@Runnable
             if (!active || paused || destroyed || mode != targetMode) return@Runnable
+            timeoutRunnable = null
             if (lastPartial.isNotBlank()) {
                 val text = lastPartial
                 lastPartial = ""
                 suppressCallbacks = true
                 setRecognitionActive(false)
                 try { recognizer?.cancel() } catch (e: Exception) {}
+                logRecognition("partial_timeout_finalize", "session=$session")
                 handleFinalTranscript(text)
             } else {
                 setRecognitionActive(false)
+                suppressCallbacks = true
+                try { recognizer?.cancel() } catch (e: Exception) {}
                 onRecognitionProblem(AssistantMode.LISTENING, false)
             }
         }
@@ -825,6 +1063,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
             standby()
             return
         }
+        logRecognition("start_wake")
         cancelSpeechAndBargeIn()
         PoojaAssistantState.pendingPrompt = pendingAction?.let { PoojaAssistantState.pendingPrompt }
         updateMode(AssistantMode.WAKE_WORD, "Wake Word का इंतज़ार: \"Hey DREAM\" / \"सुनो ड्रीम\"")
@@ -832,7 +1071,8 @@ class PoojaAssistantService : Service(), RecognitionListener {
     }
 
     private fun standby() {
-        clearTimeout()
+        logRecognition("standby")
+        cancelScheduledRecognition()
         cancelSpeechAndBargeIn()
         suppressCallbacks = true
         try { recognizer?.cancel() } catch (e: Exception) {}
@@ -844,6 +1084,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
     private fun startCommandListening(followUp: Boolean) {
         if (!active || paused || destroyed) return
+        logRecognition("start_command_listening", "followUp=$followUp")
         cancelSpeechAndBargeIn()
         expectingConfirmation = pendingAction != null
         PoojaAssistantState.userText = ""
@@ -856,6 +1097,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
     }
 
     private fun cancelSpeechAndBargeIn() {
+        cancelScheduledRecognition()
         setRecognitionActive(false)
         speakingToken++
         try { bargeIn.stop() } catch (e: Exception) {}
@@ -866,6 +1108,8 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
     private fun handleBargeIn() {
         if (!active || paused || destroyed || mode != AssistantMode.SPEAKING) return
+        Log.d(TAG, "recognition[barge_in] user speech detected during TTS")
+        PoojaAssistantState.lastRecognizerEvent = "barge_in"
         speakingToken++
         try { bargeIn.stop() } catch (e: Exception) {}
         voice.stop()
@@ -879,6 +1123,8 @@ class PoojaAssistantService : Service(), RecognitionListener {
     private fun handleFinalTranscript(text: String) {
         val cleaned = text.trim()
         if (cleaned.isBlank()) return
+        cancelScheduledRecognition()
+        suppressCallbacks = true
         PoojaAssistantState.userText = cleaned
         if (expectingConfirmation && pendingAction != null) {
             val n = cleaned.lowercase(Locale("hi", "IN"))
@@ -902,9 +1148,23 @@ class PoojaAssistantService : Service(), RecognitionListener {
         processUserText(cleaned)
     }
 
+    private fun shouldUseLocalRouterOffline(): Boolean {
+        val provider = settings.getProvider()
+        if (settings.isLocalAiOnly() || provider == AiProvider.LOCAL) return true
+        if (provider == AiProvider.AUTO && settings.isPreferLocalAi()) {
+            return try {
+                localAiManager.status().ready
+            } catch (e: Exception) {
+                false
+            }
+        }
+        return false
+    }
+
     private fun processUserText(text: String) {
-        clearTimeout()
+        cancelScheduledRecognition()
         suppressCallbacks = true
+        Log.d(TAG, "processing user transcript chars=${text.length}")
         updateMode(AssistantMode.UNDERSTANDING, "समझ रही हूँ...")
         serviceScope.launch {
             try {
@@ -946,7 +1206,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
                     }
                     null -> {
                         PoojaAssistantState.online = processor.isOnline()
-                        if (!PoojaAssistantState.online) {
+                        if (!PoojaAssistantState.online && !shouldUseLocalRouterOffline()) {
                             val reply = prefix + OfflineResponder.respond(effectivePrompt)
                             finishReply(reply, "Offline Mode", conversationId = conversationId)
                         } else {
@@ -1041,12 +1301,13 @@ class PoojaAssistantService : Service(), RecognitionListener {
     }
 
     private fun speakAndThen(text: String, next: NextAction) {
-        clearTimeout()
+        cancelScheduledRecognition()
         cancelSpeechAndBargeIn()
         suppressCallbacks = true
         try { recognizer?.cancel() } catch (e: Exception) {}
 
         if (!settings.isVoiceOutputEnabled()) {
+            Log.d(TAG, "TTS disabled — continuing after 450ms")
             mainHandler.postDelayed({ handleNextAction(next) }, 450)
             return
         }
@@ -1064,9 +1325,16 @@ class PoojaAssistantService : Service(), RecognitionListener {
                     if (token == speakingToken && active && !paused && !destroyed) {
                         try { bargeIn.stop() } catch (e: Exception) {}
                         if (ttsFailed) {
-                            // Keep the honest TTS error visible; do not continue as
-                            // if the reply had been spoken or auto-listen immediately.
                             ttsFailed = false
+                            // TTS failure must not strand the continuous mic loop.
+                            // The honest error remains in PoojaAssistantState.lastError
+                            // while listening resumes after a short recovery delay.
+                            Log.w(TAG, "TTS failed — continuing conversation flow next=$next")
+                            mainHandler.postDelayed({
+                                if (token == speakingToken && active && !paused && !destroyed) {
+                                    handleNextAction(next)
+                                }
+                            }, 900)
                         } else {
                             handleNextAction(next)
                         }
@@ -1078,6 +1346,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
     private fun handleNextAction(next: NextAction) {
         if (!active || paused || destroyed) return
+        Log.d(TAG, "next action=$next mode=$mode continuous=${settings.isContinuousConversation()}")
         when (next) {
             NextAction.WAKE -> {
                 if (settings.isWakeWordEnabled()) startWakeListening() else standby()
@@ -1131,7 +1400,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
         pendingAction = null
         expectingConfirmation = false
         PoojaAssistantState.pendingPrompt = null
-        clearTimeout()
+        cancelScheduledRecognition()
         suppressCallbacks = true
         updateMode(AssistantMode.THINKING, "कर रही हूँ...")
         serviceScope.launch {
@@ -1153,7 +1422,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
     private fun confirmPendingFromUi() {
         if (pendingAction == null) return
-        clearTimeout()
+        cancelScheduledRecognition()
         cancelSpeechAndBargeIn()
         try { voice.stop() } catch (e: Exception) {}
         if (active && !paused) executePendingAction()
@@ -1169,25 +1438,24 @@ class PoojaAssistantService : Service(), RecognitionListener {
             PoojaAssistantState.replyText = "ठीक है, रद्द कर दिया।"
             PoojaAssistantState.providerInfo = "Phone Commands"
         }
-        clearTimeout()
+        cancelScheduledRecognition()
         if (!active || paused || destroyed) return
         cancelSpeechAndBargeIn()
-        try { voice.stop() } catch (e: Exception) {}
         suppressCallbacks = true
         try { recognizer?.cancel() } catch (e: Exception) {}
         if (settings.isWakeWordEnabled()) startWakeListening() else standby()
     }
 
     private fun pauseAssistant() {
+        Log.d(TAG, "recognition[pause] explicit user pause")
         paused = true
         PoojaAssistantState.isPaused = true
+        cancelScheduledRecognition()
         setRecognitionActive(false)
         pendingAction = null
         expectingConfirmation = false
         PoojaAssistantState.pendingPrompt = null
         speakingToken++
-        clearTimeout()
-        mainHandler.removeCallbacksAndMessages(null)
         try { bargeIn.stop() } catch (e: Exception) {}
         try { voice.stop() } catch (e: Exception) {}
         suppressCallbacks = true
@@ -1200,6 +1468,7 @@ class PoojaAssistantService : Service(), RecognitionListener {
 
     private fun resumeAssistant() {
         if (!active || !PoojaAssistantState.serviceActive) return
+        Log.d(TAG, "recognition[resume] explicit user resume")
         paused = false
         PoojaAssistantState.isPaused = false
         refreshSettings()
@@ -1211,11 +1480,11 @@ class PoojaAssistantService : Service(), RecognitionListener {
             stopSelf()
             return
         }
+        Log.d(TAG, "recognition[shutdown] explicit user stop")
         active = false
         paused = false
         speakingToken++
-        clearTimeout()
-        mainHandler.removeCallbacksAndMessages(null)
+        cancelScheduledRecognition()
         try { bargeIn.stop() } catch (e: Exception) {}
         try { voice.stop() } catch (e: Exception) {}
         suppressCallbacks = true

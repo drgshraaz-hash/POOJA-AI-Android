@@ -29,7 +29,11 @@ object RequestRouter {
     private val PROVIDER_ALIASES: List<Pair<AiProvider, List<String>>> = listOf(
         AiProvider.DEEPSEEK to listOf("deepseek", "deep seek", "दीपसीक", "डीपसीक", "डीप सीक"),
         AiProvider.GEMINI to listOf("gemini", "जेमिनी", "जैमिनी", "जेमनी"),
-        AiProvider.AUTO to listOf("auto", "ऑटो")
+        AiProvider.AUTO to listOf("auto", "ऑटो"),
+        AiProvider.LOCAL to listOf(
+            "dream personal ai", "personal ai", "dream ai", "local ai", "localai", "local",
+            "ड्रीम पर्सनल एआई", "पर्सनल एआई", "ड्रीम एआई", "लोकल एआई"
+        )
     )
 
     private val VERBS = "(?:पूछो|पूछिए|पूछ|पूछना|pucho|poocho|ask|बताओ|बताइए|बता\\s+दो|बताओ\\s+ना)"

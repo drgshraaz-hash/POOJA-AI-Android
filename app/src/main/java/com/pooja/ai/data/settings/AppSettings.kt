@@ -36,14 +36,28 @@ enum class AiProvider(
         label = "Custom API",
         defaultModel = "",
         models = emptyList()
+    ),
+    LOCAL(
+        label = "DREAM Personal AI",
+        defaultModel = "dream-personal",
+        models = listOf("dream-personal")
     );
 
     val isRealProvider: Boolean
         get() = this != AUTO
 
+    val isLocalProvider: Boolean
+        get() = this == LOCAL
+
+    val isKeyedProvider: Boolean
+        get() = this == GEMINI || this == DEEPSEEK || this == CUSTOM
+
     companion object {
-        /** Providers that can actually be called; AUTO is a routing mode, not an endpoint. */
+        /** Cloud providers that can be called with an API key; AUTO is a routing mode. */
         val apiProviders: List<AiProvider> = listOf(GEMINI, DEEPSEEK, CUSTOM)
+
+        /** All selectable real providers including the on-device DREAM Personal AI. */
+        val selectableProviders: List<AiProvider> = listOf(GEMINI, DEEPSEEK, CUSTOM, LOCAL)
 
         fun fromName(name: String?): AiProvider =
             values().firstOrNull { it.name == name } ?: GEMINI
@@ -310,6 +324,30 @@ class SettingsRepository(context: Context) {
         prefs.edit().putBoolean(KEY_OFFLINE_SPEECH, enabled).apply()
     }
 
+    /** Direct Call Mode: ON executes unambiguous contact calls without extra confirmation. */
+    fun isDirectCallEnabled(): Boolean = prefs.getBoolean(KEY_DIRECT_CALL, false)
+
+    fun setDirectCallEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DIRECT_CALL, enabled).apply()
+    }
+
+    /** Auto mode prefers the installed DREAM Personal local model when available. */
+    fun isPreferLocalAi(): Boolean = prefs.getBoolean(KEY_PREFER_LOCAL_AI, true)
+
+    fun setPreferLocalAi(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PREFER_LOCAL_AI, enabled).apply()
+    }
+
+    /**
+     * Privacy lock: when ON, all AI requests stay on-device (local model only).
+     * No cloud provider is contacted even when the device is online.
+     */
+    fun isLocalAiOnly(): Boolean = prefs.getBoolean(KEY_LOCAL_AI_ONLY, false)
+
+    fun setLocalAiOnly(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LOCAL_AI_ONLY, enabled).apply()
+    }
+
     fun isWebSearchEnabled(): Boolean = prefs.getBoolean(KEY_WEB_SEARCH, true)
 
     fun setWebSearchEnabled(enabled: Boolean) {
@@ -327,12 +365,14 @@ class SettingsRepository(context: Context) {
         prefs.edit().remove(KEY_ACTIVE_CONVERSATION).apply()
     }
 
-    // ---------------- 3D Avatar settings (Phase 2) ----------------
+    // ---------------- Legacy 3D Avatar (rollback / experimental only) ----------------
+    // The active avatar is the built-in animated 2D female renderer. This legacy
+    // WebGL/GLB toggle defaults OFF so existing installs move to 2D immediately.
 
-    fun isAvatar3DEnabled(): Boolean = prefs.getBoolean(KEY_AVATAR_3D_ENABLED, true)
+    fun isAvatar3DEnabled(): Boolean = prefs.getBoolean(KEY_AVATAR_LEGACY_3D_ENABLED, false)
 
     fun setAvatar3DEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_AVATAR_3D_ENABLED, enabled).apply()
+        prefs.edit().putBoolean(KEY_AVATAR_LEGACY_3D_ENABLED, enabled).apply()
     }
 
     fun getAvatarQuality(): AvatarQuality =
@@ -400,9 +440,13 @@ class SettingsRepository(context: Context) {
         private const val KEY_CONTINUOUS = "continuous_conversation"
         private const val KEY_BARGE_IN = "barge_in_enabled"
         private const val KEY_OFFLINE_SPEECH = "offline_speech_preferred"
+        private const val KEY_DIRECT_CALL = "direct_call_mode"
+        private const val KEY_PREFER_LOCAL_AI = "prefer_local_ai"
+        private const val KEY_LOCAL_AI_ONLY = "local_ai_only"
         private const val KEY_WEB_SEARCH = "web_search_enabled"
         private const val KEY_ACTIVE_CONVERSATION = "active_conversation_id"
         private const val KEY_AVATAR_3D_ENABLED = "avatar_3d_enabled"
+        private const val KEY_AVATAR_LEGACY_3D_ENABLED = "avatar_legacy_3d_experimental"
         private const val KEY_AVATAR_QUALITY = "avatar_quality"
         private const val KEY_AVATAR_ANIMATION_INTENSITY = "avatar_animation_intensity"
         private const val KEY_AVATAR_VOICE_SYNC = "avatar_voice_sync"

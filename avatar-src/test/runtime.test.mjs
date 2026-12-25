@@ -121,6 +121,14 @@ function createContext({
   assert(ctx.listenerCount() === 0, 'failed init cleans up all window/document listeners');
   const rig = JSON.parse(api.getRigInfo());
   assert(rig === null, 'getRigInfo is null before a rig is loaded (no fabricated rig)');
+  const diag = JSON.parse(api.debugInfo());
+  assert(diag.webgl === false && diag.webgl2 === false && diag.glbLoaded === false &&
+    diag.morphTargetsDetected === false && diag.talking === false,
+  'diagnostics fields expose honest false state before WebGL/GLB load');
+  assert(String(diag.lastError).includes('canvas element missing'),
+    'diagnostics lastError carries the real init failure');
+  assert(typeof diag.webglVersion === 'string' && typeof diag.failed === 'boolean',
+    'diagnostics fields have stable JSON types');
 }
 
 // ---------------------------------------------------------------------------
@@ -285,6 +293,87 @@ function createContext({
   assert(failures === 0, `repeated navigation ${rounds}x left zero listeners`);
   assert(roundsWithListeners === rounds && totalRegistered >= rounds * 4,
     `each load registered and cleaned its listeners (${totalRegistered} registrations across ${rounds} loads)`);
+}
+
+// ---------------------------------------------------------------------------
+// 4. Twelve consecutive AI conversation / real-TTS lip-sync cycles
+// ---------------------------------------------------------------------------
+{
+  const ctx = createContext();
+  const api = ctx.window.PoojaAvatar;
+  const expressions = [
+    'happy', 'attentive', 'serious', 'playful', 'romantic',
+    'empathetic', 'serious', 'shy', 'laugh', 'neutral', 'happy', 'attentive',
+  ];
+  const texts = [
+    'नमस्ते! मैं DREAM AI हूँ, आपकी क्या मदद करूँ?',
+    'आज का दिन कैसा रहा?',
+    'ज़रूर, मैं अभी बताती हूँ।',
+    'Hello! I am listening.',
+    'याद रख लिया! मैंने नोट कर लिया है।',
+    'चलिए, अगला सवाल पूछिए।',
+    'बहुत बढ़िया! यह खुशी की बात है।',
+    'मैं समझ सकती हूँ, धीरे से बताइए।',
+    'ठीक है, कोई बात नहीं।',
+    'फिर से बोलिए, मैं सुन रही हूँ।',
+    'शुक्रिया! कुछ और चाहिए?',
+    'अलविदा, अपना ख्याल रखिए।',
+  ];
+  let cyclesOk = 0;
+  let expressionsOk = 0;
+  for (let cycle = 1; cycle <= 12; cycle++) {
+    const expression = expressions[(cycle - 1) % expressions.length];
+    const text = texts[(cycle - 1) % texts.length];
+    // Real assistant enters listening, receives transcript, then AI replies.
+    api.setState('listening');
+    api.setExpression(expression);
+    const stateBefore = JSON.parse(api.debugInfo());
+    if (stateBefore.state === 'listening' && stateBefore.expression === expression) expressionsOk += 1;
+
+    // Stale playback snapshot from the previous utterance must be ignored.
+    if (cycle > 1) {
+      api.setSpeech({ active: false, session: cycle - 1, seq: 1, text: '', rate: 1.0 });
+    }
+    api.setState('speaking');
+    // Real TTS onStart: PCM playback starts, measured amplitude drives visemes.
+    api.setSpeech({
+      active: true, session: cycle, seq: cycle * 20 + 1, text, rate: 1.0,
+      rangeStart: 0, rangeEnd: 0, audioMode: 'pcm-amplitude',
+      amplitude: 0.12 + (cycle % 5) * 0.05, amplitudeSeq: cycle * 100 + 1,
+    });
+    let info = JSON.parse(api.debugInfo());
+    const speakingOk = info.speechActive === true && info.talking === true &&
+      info.speechSession === cycle && typeof info.viseme === 'string' &&
+      info.speechRealAudio === true && info.speechAudioMode === 'pcm-amplitude' &&
+      info.expression === expression && Math.abs(info.speechAmplitude - (0.12 + (cycle % 5) * 0.05)) < 1e-4;
+
+    // Playback progress/range event and a later amplitude sample.
+    api.setSpeech({
+      active: true, session: cycle, seq: cycle * 20 + 2, text, rate: 1.0,
+      rangeStart: Math.min(3, text.length - 1), rangeEnd: Math.min(6, text.length),
+      audioMode: 'pcm-amplitude', amplitude: 0.55, amplitudeSeq: cycle * 100 + 2,
+    });
+    info = JSON.parse(api.debugInfo());
+    const progressOk = info.speechActive === true && info.talking === true &&
+      Math.abs(info.speechAmplitude - 0.55) < 1e-4 && info.speechSeq === cycle * 20 + 2;
+
+    // Real TTS onDone: mouth must stop immediately and state returns to idle/listening.
+    api.setSpeech({ active: false, session: cycle, seq: cycle * 20 + 3 });
+    api.setState('idle');
+    info = JSON.parse(api.debugInfo());
+    const doneOk = info.speechActive === false && info.talking === false &&
+      info.viseme === null && info.speechRealAudio === false &&
+      info.speechAmplitude === 0 && info.state === 'idle';
+    if (speakingOk && progressOk && doneOk) cyclesOk += 1;
+  }
+  assert(expressionsOk === 12,
+    '12 consecutive cycles applied real transcript/tone expressions');
+  assert(cyclesOk === 12,
+    '12 consecutive AI reply cycles started and stopped real-TTS lip-sync cleanly');
+  assert(ctx.calls.length === 1 && ctx.calls[0][0] === 'error',
+    '12 cycles emitted no extra/duplicate native callbacks after init failure');
+  api.dispose();
+  assert(ctx.listenerCount() === 0, '12-cycle session leaves no listeners after dispose');
 }
 
 console.log(failures === 0 ? '\nALL AVATAR RUNTIME TESTS PASSED' : `\n${failures} FAILURE(S)`);

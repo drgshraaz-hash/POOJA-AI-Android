@@ -7,8 +7,10 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,14 +36,20 @@ class BargeInDetector(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun start(scope: CoroutineScope) {
-        if (!running.compareAndSet(false, true)) return
+        if (!running.compareAndSet(false, true)) {
+            Log.d(TAG, "barge-in already running — ignoring duplicate start")
+            return
+        }
+        Log.d(TAG, "barge-in start")
         job = scope.launch(Dispatchers.IO) {
             runDetection()
         }
     }
 
     fun stop() {
-        running.set(false)
+        if (running.getAndSet(false)) {
+            Log.d(TAG, "barge-in stop")
+        }
         job?.cancel()
         job = null
     }
@@ -51,10 +59,12 @@ class BargeInDetector(
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
+            Log.w(TAG, "barge-in skipped: RECORD_AUDIO not granted")
             running.set(false)
             return
         }
         var record: AudioRecord? = null
+        var echoCanceler: AcousticEchoCanceler? = null
         try {
             val sampleRate = 16000
             val minBuffer = AudioRecord.getMinBufferSize(
@@ -90,10 +100,20 @@ class BargeInDetector(
             }
             record = rec
             if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                Log.w(TAG, "barge-in AudioRecord not initialized")
                 running.set(false)
                 return
             }
+            try {
+                if (AcousticEchoCanceler.isAvailable()) {
+                    echoCanceler = AcousticEchoCanceler.create(rec.audioSessionId)
+                    echoCanceler?.enabled = true
+                }
+            } catch (e: Exception) {
+                echoCanceler = null
+            }
             rec.startRecording()
+            Log.d(TAG, "barge-in recording started (aec=${echoCanceler?.enabled == true})")
             val frames = ShortArray(1024)
             var baseline = 0.0
             var baselineSamples = 0
@@ -119,6 +139,7 @@ class BargeInDetector(
                     loudFrames++
                     if (loudFrames >= 3) {
                         running.set(false)
+                        Log.d(TAG, "barge-in speech detected (rms=$rms threshold=$threshold)")
                         mainHandler.post { onBargeIn() }
                         break
                     }
@@ -128,8 +149,10 @@ class BargeInDetector(
             }
         } catch (e: Exception) {
             // Recording/echo-cancellation may be unavailable on some devices.
+            Log.w(TAG, "barge-in detection failed: ${e.javaClass.simpleName}: ${e.localizedMessage}")
             running.set(false)
         } finally {
+            try { echoCanceler?.release() } catch (e: Exception) {}
             try {
                 record?.stop()
             } catch (e: Exception) {
@@ -141,5 +164,9 @@ class BargeInDetector(
                 // ignore
             }
         }
+    }
+
+    companion object {
+        private const val TAG = "PoojaBargeIn"
     }
 }

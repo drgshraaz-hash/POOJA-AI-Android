@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pooja.ai.assistant.AssistantLauncher
+import com.pooja.ai.data.localai.LocalAiPolicy
+import com.pooja.ai.data.localai.LocalAiStatus
 import com.pooja.ai.data.settings.AiProvider
 import com.pooja.ai.data.settings.AvatarQuality
 import com.pooja.ai.data.settings.PersonaMode
@@ -63,7 +65,9 @@ import kotlinx.coroutines.delay
 fun SettingsScreen(
     settingsViewModel: SettingsViewModel,
     chatViewModel: ChatViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenDiagnostics: () -> Unit = {},
+    onOpenPrivacyCenter: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val memoryViewModel: MemoryViewModel = viewModel()
@@ -72,6 +76,16 @@ fun SettingsScreen(
     var defaultModelExpanded by remember { mutableStateOf(false) }
     var voiceExpanded by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf("") }
+    var localDownloadUrl by remember { mutableStateOf("") }
+    var localDownloadSha by remember { mutableStateOf("") }
+
+    val localModelPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            settingsViewModel.importLocalModel(uri)
+        }
+    }
 
     var ttsReady by remember { mutableStateOf(false) }
     var testManager by remember { mutableStateOf<PoojaVoiceManager?>(null) }
@@ -106,6 +120,7 @@ fun SettingsScreen(
             delay(1500)
             permissionTick++
             settingsViewModel.refreshNetworkStatus()
+            if (!settingsViewModel.localAiBusy) settingsViewModel.refreshLocalAiStatus()
         }
     }
 
@@ -178,7 +193,7 @@ fun SettingsScreen(
                     modifier = Modifier.padding(start = 4.dp, top = 4.dp)
                 )
                 Text(
-                    text = "Google Gemini और DeepSeek की Keys अलग-अलग सुरक्षित सेव होती हैं। जिस Provider को Active करेंगे, उसी से AI जवाब देगा।",
+                    text = "Google Gemini, DeepSeek और Custom की Keys अलग-अलग सुरक्षित सेव होती हैं। DREAM Personal AI पूरी तरह फोन पर चलता है। Provider चुनें — गलत या नकली जवाब कभी नहीं।",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp,
                     modifier = Modifier.padding(horizontal = 4.dp)
@@ -232,6 +247,38 @@ fun SettingsScreen(
                     onRemoveKey = { settingsViewModel.removeApiKey(AiProvider.CUSTOM) },
                     onTestConnection = { settingsViewModel.testConnection(AiProvider.CUSTOM) },
                     onFetchModels = { settingsViewModel.fetchModels(AiProvider.CUSTOM) }
+                )
+
+                LocalAiCard(
+                    status = settingsViewModel.localAiStatus,
+                    isActive = activeProvider == AiProvider.LOCAL,
+                    preferLocalAi = settingsViewModel.preferLocalAi,
+                    localAiOnly = settingsViewModel.localAiOnly,
+                    busy = settingsViewModel.localAiBusy,
+                    progressLabel = settingsViewModel.localAiProgressLabel,
+                    progressPercent = settingsViewModel.localAiProgressPercent,
+                    feedback = settingsViewModel.localAiFeedback,
+                    downloadUrl = localDownloadUrl,
+                    downloadSha = localDownloadSha,
+                    onDownloadUrlChange = { localDownloadUrl = it },
+                    onDownloadShaChange = { localDownloadSha = it },
+                    onActivate = { settingsViewModel.activateProvider(AiProvider.LOCAL) },
+                    onPreferLocal = { settingsViewModel.updatePreferLocalAi(it) },
+                    onLocalOnly = {
+                        settingsViewModel.updateLocalAiOnly(it)
+                        feedback = if (it) "Local AI Only चालू — अब कोई cloud AI request नहीं भेजी जाएगी।" else "Local AI Only बंद।"
+                    },
+                    onImport = {
+                        try {
+                            localModelPicker.launch(arrayOf("application/octet-stream", "*/*"))
+                        } catch (e: Exception) {
+                            feedback = "File picker उपलब्ध नहीं है।"
+                        }
+                    },
+                    onDownload = { settingsViewModel.downloadLocalModel(localDownloadUrl, localDownloadSha) },
+                    onCancel = { settingsViewModel.cancelLocalAiTask() },
+                    onDelete = { settingsViewModel.deleteLocalModel() },
+                    onRefresh = { settingsViewModel.refreshLocalAiStatus() }
                 )
 
                 // ---------------- VOICE SETTINGS ----------------
@@ -472,14 +519,20 @@ fun SettingsScreen(
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     SettingsSectionTitle(
                         icon = Icons.Default.ViewInAr,
-                        title = "3D Avatar",
-                        subtitle = "Voice स्क्रीन पर लाइव 3D अवतार और Lip-Sync"
+                        title = "2D Avatar & Animation",
+                        subtitle = "DREAM AI की 2D female अवतार — centralized state, real TTS lip-sync"
                     )
                     Spacer(modifier = Modifier.height(10.dp))
 
+                    Text(
+                        text = "Active Avatar: Animated 2D Female (Compose Canvas) — कोई WebView/WebGL ज़रूरी नहीं, हल्का और तेज़।",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
                     ToggleRow(
-                        title = "3D Avatar",
-                        subtitle = "Voice टैब पर प्रीमियम 3D अवतार दिखाएँ (बंद करने पर सरल 2D दृश्य)",
+                        title = "Legacy 3D Avatar (Experimental Rollback)",
+                        subtitle = "पुराना WebGL/GLB 3D अवतार केवल testing/rollback के लिए — default बंद। 2D अवतार पूरे ऐप में सक्रिय है।",
                         checked = settingsViewModel.avatar3DEnabled,
                         onCheckedChange = { settingsViewModel.updateAvatar3DEnabled(it) }
                     )
@@ -551,7 +604,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "3D अवतार ऐप में ऑफलाइन सेव है (कोई इंटरनेट नहीं)। Lip-sync असली TTS आवाज़ की PCM amplitude और playback events पर चलता है; अगर 3D रेंडरिंग उपलब्ध न हो तो ऐप अपने-आप 2D दृश्य पर चला जाता है।",
+                        text = "2D अवतार ऐप में ही बना है (कोई इंटरनेट/Live2D SDK नहीं चाहिए)। Lip-sync असली TTS आवाज़ की PCM amplitude और playback events पर चलता है; पलक, सांस, सिर/शरीर हलचल और expressions centralized Avatar2DStateController से चलते हैं। Legacy 3D रेंडरर rollback के लिए सुरक्षित है; Live2D Cubism SDK/licensed model उपलब्ध न होने के कारण bundled नहीं है।",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 10.sp,
                         lineHeight = 14.sp
@@ -603,6 +656,29 @@ fun SettingsScreen(
                         text = "Offline Speech Model: यह ऐप Android के On-device Speech Recognizer (API 31+) और EXTRA_PREFER_OFFLINE का उपयोग करता है। भरोसेमंद ऑफलाइन पहचान के लिए फोन की Settings > Google > Voice & Input / Speech में Hindi offline speech model डाउनलोड करें।\n\nOffline AI Model: इस बिल्ड में अलग से कोई बड़ा Local LLM डाउनलोड नहीं होता (फ़ोन की जगह/परफ़ॉर्मेंस और विश्वसनीयता के कारण)। इंटरनेट बंद होने पर बिल्ट-इन Offline Phone Commands और बेसिक बातचीत काम करती है — पूरी AI बातचीत के लिए इंटरनेट चालू करें। ऑफलाइन में कोई नकली/गढ़ा हुआ जवाब नहीं दिया जाता।",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 10.sp
+                    )
+                }
+
+                // ---------------- PHONE CONTROLS ----------------
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    SettingsSectionTitle(
+                        icon = Icons.Default.Call,
+                        title = "Phone Controls",
+                        subtitle = "Direct Call Mode और contacts/phone सुरक्षा"
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ToggleRow(
+                        title = "Direct Call Mode",
+                        subtitle = "ON होने पर एक ही unambiguous contact/नंबर वाली कॉल सीधे लगेगी (बिना दोबारा confirm)। Duplicate नाम/नंबर, memory-sourced नंबर, emergency नंबर और SMS/WhatsApp हमेशा confirm या refuse रहेंगे।",
+                        checked = settingsViewModel.directCallEnabled,
+                        onCheckedChange = { settingsViewModel.updateDirectCallEnabled(it) }
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "CALL_PHONE अनुमति न होने पर पहले contextual rationale दिखेगा; denial पर Dialer खुलेगा — ऐप कभी झूठा दावा नहीं करता कि कॉल लग गया। Emergency numbers (100/101/102/108/112 आदि) कभी auto-call नहीं होंगे।",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp
                     )
                 }
 
@@ -717,6 +793,20 @@ fun SettingsScreen(
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onOpenPrivacyCenter,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary)
+                    ) {
+                        Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Open Privacy & Permissions Center", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = "AI पहचान, सुरक्षा और शर्तें (About / Privacy / Terms)",
                         color = MaterialTheme.colorScheme.onBackground,
@@ -1082,6 +1172,35 @@ fun SettingsScreen(
                     }
                 }
 
+                // ---------------- INTERNAL DIAGNOSTICS ----------------
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    SettingsSectionTitle(
+                        icon = Icons.Default.BugReport,
+                        title = "Internal Diagnostics",
+                        subtitle = "WebView, WebGL, GLB, JS bridge, SpeechRecognizer, TTS और Lip-sync की असली स्थिति"
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onOpenDiagnostics,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary)
+                    ) {
+                        Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Open Diagnostics", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "यह स्क्रीन केवल असली runtime values और errors दिखाती है — कोई नकली success status नहीं।",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
+                }
+
                 // ---------------- APP INFO ----------------
                 GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 16.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1222,7 +1341,7 @@ private fun AutoModeCard(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Gemini → DeepSeek → Custom (जो उपलब्ध हो)",
+                    text = "DREAM Personal AI (prefer) → Gemini → DeepSeek → Custom",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 10.sp,
                     maxLines = 1,
@@ -1262,7 +1381,7 @@ private fun AutoModeCard(
         Spacer(modifier = Modifier.height(10.dp))
         Text(
             text = if (configuredProviders.isEmpty()) {
-                "अभी कोई Provider configured नहीं है। नीचे Gemini या DeepSeek की API Key सेव करें; Auto Mode तभी काम करेगा।"
+                "अभी कोई cloud Provider configured नहीं है। नीचे Gemini/DeepSeek Key सेव करें, या DREAM Personal AI model install करें; Auto Mode तभी काम करेगा।"
             } else {
                 "Configured: " + configuredProviders.joinToString(", ") { it.label } +
                     " — Auto Mode हर बार असली इस्तेमाल हुए Provider का नाम जवाब के साथ दिखाएगी।"
@@ -1323,6 +1442,7 @@ private fun ProviderCard(
                         AiProvider.GEMINI -> Icons.Default.AutoAwesome
                         AiProvider.DEEPSEEK -> Icons.Default.Psychology
                         AiProvider.CUSTOM -> Icons.Default.Tune
+                        AiProvider.LOCAL -> Icons.Default.Memory
                     },
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
@@ -1343,6 +1463,7 @@ private fun ProviderCard(
                         AiProvider.GEMINI -> "https://generativelanguage.googleapis.com"
                         AiProvider.DEEPSEEK -> "https://api.deepseek.com"
                         AiProvider.CUSTOM -> "OpenAI-compatible endpoint"
+                        AiProvider.LOCAL -> "On-device GGUF model"
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 10.sp,
@@ -1614,6 +1735,257 @@ private fun ProviderCard(
                 fontSize = 12.sp
             )
         }
+    }
+}
+
+@Composable
+private fun LocalAiCard(
+    status: LocalAiStatus?,
+    isActive: Boolean,
+    preferLocalAi: Boolean,
+    localAiOnly: Boolean,
+    busy: Boolean,
+    progressLabel: String,
+    progressPercent: Int?,
+    feedback: String,
+    downloadUrl: String,
+    downloadSha: String,
+    onDownloadUrlChange: (String) -> Unit,
+    onDownloadShaChange: (String) -> Unit,
+    onActivate: () -> Unit,
+    onPreferLocal: (Boolean) -> Unit,
+    onLocalOnly: (Boolean) -> Unit,
+    onImport: () -> Unit,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+    onRefresh: () -> Unit
+) {
+    val ready = status?.ready == true
+    val accent = if (ready) (if (isDarkPremiumTheme()) NeonGreen else Color(0xFF0B8F63)) else MaterialTheme.colorScheme.primary
+    GlassCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Memory,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = AiProvider.LOCAL.label,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "On-device GGUF model • no cloud API key",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 10.sp
+                )
+            }
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                        .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "ACTIVE",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
+                    )
+                }
+            } else {
+                TextButton(onClick = onActivate, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                    Text("Use This", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(accent)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (ready) "Ready (on-device)" else "Not Ready",
+                    color = accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = status?.statusText ?: "Status लोड हो रहा है…",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp
+                )
+                status?.blockingReason?.takeIf { it.isNotBlank() }?.let { reason ->
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = reason,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp
+                    )
+                }
+            }
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Default.Refresh, contentDescription = "Refresh local AI status", tint = MaterialTheme.colorScheme.primary)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        ToggleRow(
+            title = "Auto Mode में Local पहले",
+            subtitle = "Auto चुनने पर तैयार DREAM Personal AI model पहले आज़माया जाएगा; न होने पर configured cloud provider",
+            checked = preferLocalAi,
+            onCheckedChange = onPreferLocal
+        )
+        ToggleRow(
+            title = "Local AI Only (Privacy Lock)",
+            subtitle = "ON होने पर कोई भी cloud AI/Web Search नहीं भेजा जाएगा — सिर्फ़ on-device model, वरना साफ़ error (नकली जवाब नहीं)",
+            checked = localAiOnly,
+            onCheckedChange = onLocalOnly
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "GGUF Model Import / Download (llama.cpp compatible)",
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onImport,
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(50)
+            ) {
+                Text("GGUF Import", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            OutlinedButton(
+                onClick = onDelete,
+                enabled = !busy && (status?.modelPresent == true),
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+            ) {
+                Text("Model Delete", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = downloadUrl,
+            onValueChange = onDownloadUrlChange,
+            label = { Text("Model Download URL (http/https)") },
+            placeholder = { Text("https://.../model.gguf") },
+            singleLine = true,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp)
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        OutlinedTextField(
+            value = downloadSha,
+            onValueChange = onDownloadShaChange,
+            label = { Text("SHA-256 (optional, 64 hex)") },
+            singleLine = true,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp)
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onDownload,
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            ) {
+                Text("Download Model", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            if (busy) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Cancel", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        if (busy) {
+            Spacer(modifier = Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = progressPercent?.let { it / 100f } ?: 0f,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = progressLabel.ifBlank { "Local model task चल रहा है…" },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 10.sp
+            )
+        }
+        if (feedback.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = feedback,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 10.sp,
+                lineHeight = 14.sp
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Model फ़ाइल सिर्फ़ ऐप की private storage में रहती है। GGUF magic, size (1 MB–8 GB), SHA-256 (दिए हो तो), खाली RAM (model + ~1/3 ≈ + 512 MB headroom) और storage (+256 MB headroom) असली device values से जाँचे जाते हैं। Native engine libdream_llama.so इस APK में bundled नहीं है (NDK wrapper उपलब्ध नहीं), इसलिए अभी generation साफ़ कारण बताकर रुकेगी — कोई नकली local जवाब नहीं।",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 10.sp,
+            lineHeight = 14.sp
+        )
     }
 }
 

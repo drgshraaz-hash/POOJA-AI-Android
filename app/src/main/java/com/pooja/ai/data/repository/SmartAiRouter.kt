@@ -1,8 +1,10 @@
 package com.pooja.ai.data.repository
 
 import com.pooja.ai.assistant.ConversationToneAnalyzer
+import com.pooja.ai.data.localai.LocalAiManager
 import com.pooja.ai.data.settings.AiProvider
 import com.pooja.ai.data.settings.ApiConfig
+import com.pooja.ai.data.settings.Personality
 import com.pooja.ai.data.settings.SettingsRepository
 
 data class AiReply(
@@ -17,18 +19,23 @@ data class AiReply(
 /**
  * Routes requests to the selected AI provider:
  *
+ * - DREAM Personal AI (LOCAL): runs only the on-device llama.cpp boundary. If
+ *   the native engine/model is unavailable, returns an explicit error — never
+ *   a fabricated answer and never silently falls back to cloud.
+ * - Local AI Only privacy lock: when enabled, cloud providers and web search
+ *   are never contacted; only DREAM Personal AI is allowed.
  * - Explicit Gemini / DeepSeek / Custom: only that provider is used. If it is
  *   not configured or fails, a clear error is returned (no silent switching).
- * - Auto Mode: tries configured providers in order (Gemini, then DeepSeek, then
- *   Custom). A fallback is only attempted if no response text was streamed yet.
- *
- * Web search (when enabled and the question needs fresh information) runs once
- * and its results are passed as context to the chosen provider.
+ * - Auto Mode: optionally tries the installed DREAM Personal AI first when
+ *   "prefer local" is ON, then configured cloud providers in order
+ *   (Gemini → DeepSeek → Custom). A fallback is only attempted if no response
+ *   text was streamed yet.
  */
 class SmartAiRouter(
     private val settingsRepository: SettingsRepository,
     private val aiRepository: AiRepository = AiRepository(),
-    private val webSearchService: WebSearchService = WebSearchService()
+    private val webSearchService: WebSearchService = WebSearchService(),
+    private val localAiManager: LocalAiManager? = null
 ) {
 
     suspend fun sendMessage(
@@ -43,17 +50,48 @@ class SmartAiRouter(
     ): Result<AiReply> {
         val configuredActive = settingsRepository.getProvider()
         val requestedMode = providerOverride ?: configuredActive
-        val autoMode = requestedMode == AiProvider.AUTO
-        val explicitProvider = if (autoMode) null else requestedMode
+        val localOnly = settingsRepository.isLocalAiOnly()
+        val autoMode = requestedMode == AiProvider.AUTO && !localOnly
+        val explicitProvider = when {
+            localOnly || requestedMode == AiProvider.LOCAL || autoMode -> null
+            else -> requestedMode
+        }
         val personality = settingsRepository.getPersonality()
-        // Adapt the system prompt to the current message's tone/context. Serious,
-        // professional and empathetic turns suppress romance/flirting even when
-        // the manual persona is Romantic/Playful.
         val resolvedPersona = ConversationToneAnalyzer.resolve(
             settingsRepository.getPersonaMode(),
             prompt
         )
         val adaptationGuidance = resolvedPersona.promptGuidance
+
+        if (localOnly && attachments.isNotEmpty()) {
+            return Result.failure(
+                Exception(
+                    "Local AI Only चालू है — DREAM Personal AI image/PDF attachments support नहीं करता। " +
+                        "Attachment हटाएँ या Settings में Local AI Only बंद करें।"
+                )
+            )
+        }
+
+        if (localOnly || requestedMode == AiProvider.LOCAL) {
+            val localResult = runLocal(
+                prompt = prompt,
+                history = history,
+                memoryContext = memoryContext,
+                personality = personality,
+                adaptationGuidance = adaptationGuidance,
+                onStage = onStage,
+                onDelta = onDelta
+            )
+            if (localResult.isFailure && localOnly && requestedMode != AiProvider.LOCAL) {
+                val reason = localResult.exceptionOrNull()?.localizedMessage ?: "DREAM Personal AI तैयार नहीं है।"
+                return Result.failure(
+                    Exception(
+                        "Local AI Only चालू है, इसलिए ${requestedMode.label} cloud provider इस्तेमाल नहीं होगा।\n$reason"
+                    )
+                )
+            }
+            return localResult
+        }
 
         var candidates: List<AiProvider> = if (explicitProvider != null) {
             listOf(explicitProvider)
@@ -61,13 +99,13 @@ class SmartAiRouter(
             AiProvider.apiProviders
         }
         if (attachments.isNotEmpty() && explicitProvider == null) {
-            // Only Gemini supports inline image/PDF input in this app.
             candidates = listOf(AiProvider.GEMINI)
         }
 
         fun keyFor(provider: AiProvider): String = settingsRepository.getApiKey(provider).trim()
         fun modelFor(provider: AiProvider): String = settingsRepository.getModel(provider).trim()
-        fun isConfigured(provider: AiProvider): Boolean = keyFor(provider).isNotBlank() && modelFor(provider).isNotBlank()
+        fun isConfigured(provider: AiProvider): Boolean =
+            keyFor(provider).isNotBlank() && modelFor(provider).isNotBlank()
 
         if (explicitProvider != null && !isConfigured(explicitProvider)) {
             return Result.failure(
@@ -87,16 +125,61 @@ class SmartAiRouter(
         }
 
         val usable = candidates.filter { isConfigured(it) }
-        if (usable.isEmpty()) {
-            return Result.failure(
-                Exception("Auto Mode: कोई भी AI Provider configured नहीं है। Settings में Gemini या DeepSeek की API Key सेव करें।")
-            )
+        val errors = mutableListOf<String>()
+        var lastError: Throwable? = null
+
+        // Auto Mode prefers the installed on-device model when requested. A
+        // partial local stream is never retried on cloud (would duplicate text).
+        if (autoMode && settingsRepository.isPreferLocalAi() && attachments.isEmpty()) {
+            val status = localAiManager?.status()
+            if (status?.ready == true) {
+                var localEmitted = false
+                val localResult = runLocal(
+                    prompt = prompt,
+                    history = history,
+                    memoryContext = memoryContext,
+                    personality = personality,
+                    adaptationGuidance = adaptationGuidance,
+                    onStage = onStage,
+                    onDelta = { delta ->
+                        localEmitted = true
+                        onDelta(delta)
+                    }
+                )
+                localResult.fold(
+                    onSuccess = { return Result.success(it) },
+                    onFailure = { error ->
+                        if (localEmitted) {
+                            return Result.failure(error ?: Exception("Local AI जवाब बीच में रुक गया।"))
+                        }
+                        errors.add("DREAM Personal AI: ${error?.localizedMessage ?: "local inference विफल"}")
+                    }
+                )
+            }
         }
 
+        if (usable.isEmpty()) {
+            val cloudMessage = "Auto Mode: कोई भी cloud AI Provider configured नहीं है। Settings में Gemini या DeepSeek की API Key सेव करें।"
+            val localHint = if (autoMode && settingsRepository.isPreferLocalAi()) {
+                val status = localAiManager?.status()
+                " DREAM Personal AI: ${status?.blockingReason ?: "local manager उपलब्ध नहीं है।"}"
+            } else {
+                ""
+            }
+            val combined = buildString {
+                append(if (errors.isEmpty()) cloudMessage else errors.joinToString("\n") { "• $it" })
+                if (errors.isEmpty()) append(localHint)
+            }
+            return Result.failure(Exception(combined.trim()))
+        }
+
+        val cloudAllowed = !localOnly
         var webContext = ""
         var searchedWeb = false
         var webSearchError: String? = null
-        if (allowWebSearch && settingsRepository.isWebSearchEnabled() && WebSearchParser.shouldSearch(prompt)) {
+        if (cloudAllowed && allowWebSearch && settingsRepository.isWebSearchEnabled() &&
+            WebSearchParser.shouldSearch(prompt)
+        ) {
             onStage("वेब खोज रही हूँ...")
             val searchResult = webSearchService.search(prompt)
             if (searchResult.sources.isNotEmpty()) {
@@ -105,9 +188,6 @@ class SmartAiRouter(
             }
             webSearchError = searchResult.error
         }
-
-        val errors = mutableListOf<String>()
-        var lastError: Throwable? = null
 
         for (provider in usable) {
             val key = keyFor(provider)
@@ -157,7 +237,6 @@ class SmartAiRouter(
                 return Result.failure(error ?: Exception("AI request विफल रही।"))
             }
             if (emittedDelta) {
-                // Partial response already reached the UI; retrying would duplicate text.
                 return Result.failure(error ?: Exception("जवाब बीच में रुक गया।"))
             }
             errors.add("${provider.label}: ${error?.localizedMessage ?: "अज्ञात त्रुटि"}")
@@ -169,5 +248,49 @@ class SmartAiRouter(
             else -> lastError?.localizedMessage ?: "AI request विफल रही।"
         }
         return Result.failure(Exception(message))
+    }
+
+    private suspend fun runLocal(
+        prompt: String,
+        history: List<AiTurn>,
+        memoryContext: String,
+        personality: Personality,
+        adaptationGuidance: String,
+        onStage: (String) -> Unit,
+        onDelta: (String) -> Unit
+    ): Result<AiReply> {
+        val manager = localAiManager
+            ?: return Result.failure(Exception("DREAM Personal AI manager उपलब्ध नहीं है।"))
+        val status = manager.status()
+        if (!status.ready) {
+            return Result.failure(
+                Exception(
+                    "DREAM Personal AI तैयार नहीं है:\n" +
+                        (status.blockingReason ?: status.statusText)
+                )
+            )
+        }
+        onStage("DREAM Personal AI (on-device) जवाब तैयार कर रही है...")
+        val systemPrompt = buildString {
+            append(personality.systemPrompt)
+            if (adaptationGuidance.isNotBlank()) {
+                append("\n\n")
+                append(adaptationGuidance)
+            }
+        }
+        val result = manager.generate(
+            prompt = prompt,
+            history = history,
+            memoryContext = memoryContext,
+            systemPrompt = systemPrompt,
+            onDelta = onDelta
+        )
+        return result.map { text ->
+            AiReply(
+                text = text,
+                provider = AiProvider.LOCAL,
+                model = settingsRepository.getModel(AiProvider.LOCAL).ifBlank { AiProvider.LOCAL.defaultModel }
+            )
+        }
     }
 }

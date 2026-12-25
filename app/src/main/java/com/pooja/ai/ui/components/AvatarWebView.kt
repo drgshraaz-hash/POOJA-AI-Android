@@ -19,6 +19,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.ValueCallback
 import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -35,10 +36,31 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import kotlinx.coroutines.delay
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "PoojaAvatar"
+
+/**
+ * Live probe executed inside the WebView. It reports the actual API/bridge
+ * presence and the renderer's own debugInfo JSON (WebGL, GLB, rig, morphs,
+ * speech gate) for the internal Diagnostics screen.
+ */
+private const val AVATAR_DIAG_PROBE_JS = """(function(){
+  try {
+    var api = window.PoojaAvatar;
+    var hasApi = !!(api && typeof api.debugInfo === 'function');
+    var hasBridge = !!(window.PoojaNative && typeof window.PoojaNative.onAvatarReady === 'function');
+    if (!hasApi) return JSON.stringify({ api: false, bridge: hasBridge });
+    var d = JSON.parse(api.debugInfo());
+    d.api = true;
+    d.bridge = hasBridge;
+    return JSON.stringify(d);
+  } catch (e) {
+    return JSON.stringify({ api: false, bridge: false, error: String(e && e.message ? e.message : e) });
+  }
+})()"""
 
 internal class AvatarJsBridge(
     private val onReady: (String) -> Unit,
@@ -128,6 +150,7 @@ private fun AvatarWebViewInstance(
     }
     val lastSentMode = remember { mutableStateOf<String?>(null) }
     val lastSentExpression = remember { mutableStateOf<String?>(null) }
+    val diagId = remember { AvatarDiagnosticsState.nextInstanceId() }
 
     fun runJs(script: String) {
         val wv = webViewRef.value ?: return
@@ -139,17 +162,46 @@ private fun AvatarWebViewInstance(
         }
     }
 
+    fun probeDiagnostics() {
+        val wv = webViewRef.value ?: return
+        if (!alive.get()) return
+        try {
+            wv.evaluateJavascript(AVATAR_DIAG_PROBE_JS, ValueCallback { raw ->
+                if (!alive.get()) return@ValueCallback
+                val snapshot = parseAvatarProbe(raw)
+                if (snapshot != null) {
+                    AvatarDiagnosticsState.applySnapshot(diagId, snapshot)
+                }
+            })
+        } catch (e: Exception) {
+            Log.w(TAG, "diagnostics probe failed: ${e.javaClass.simpleName}")
+        }
+    }
+
     fun reportError(message: String) {
         if (!alive.get() || failed.value) return
         failed.value = true
         ready.value = false
         Log.w(TAG, "avatar error: $message")
+        AvatarDiagnosticsState.onAvatarError(diagId, message)
         callbacks.onError(message)
+        mainHandler.postDelayed({ probeDiagnostics() }, 180L)
+    }
+
+    // Live probes keep the internal Diagnostics screen truthful (talking state,
+    // mouth weight, WebGL/GLB flags) even after the initial ready callback.
+    LaunchedEffect(diagId) {
+        while (alive.get()) {
+            delay(750L)
+            if (alive.get()) probeDiagnostics()
+        }
     }
 
     DisposableEffect(Unit) {
+        AvatarDiagnosticsState.startInstance(diagId, buildAvatarIndexUrl(config))
         onDispose {
             alive.set(false)
+            AvatarDiagnosticsState.stopInstance(diagId)
             val wv = webViewRef.value
             webViewRef.value = null
             if (wv != null) {
@@ -293,16 +345,21 @@ private fun AvatarWebViewInstance(
                 val bridge = AvatarJsBridge(
                     onReady = { info ->
                         if (alive.get() && !failed.value) {
+                            AvatarDiagnosticsState.onNativeCallback(diagId)
                             ready.value = true
                             Log.d(TAG, "avatar ready: $info")
                             callbacks.onReady(info)
+                            probeDiagnostics()
                         }
                     },
                     onError = { message -> reportError(message) },
                     onPerf = { info ->
                         if (alive.get() && !failed.value) {
+                            AvatarDiagnosticsState.onNativeCallback(diagId)
+                            AvatarDiagnosticsState.onPerf(diagId, info)
                             Log.d(TAG, "avatar perf: $info")
                             callbacks.onPerf(info)
+                            probeDiagnostics()
                         }
                     }
                 )
@@ -344,13 +401,26 @@ private fun AvatarWebViewInstance(
                         return true
                     }
 
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        Log.d(TAG, "page started: $url")
+                        AvatarDiagnosticsState.onPageStarted(diagId, url.orEmpty())
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        Log.d(TAG, "page loaded: $url")
+                        AvatarDiagnosticsState.onPageLoaded(diagId, url.orEmpty())
+                        probeDiagnostics()
+                    }
+
                     override fun onReceivedError(
                         view: WebView,
                         request: WebResourceRequest,
                         error: WebResourceError
                     ) {
+                        val detail = "page load error ${error.errorCode}: ${error.description}"
+                        Log.w(TAG, "resource error ${request.url}: $detail (mainFrame=${request.isForMainFrame})")
                         if (request.isForMainFrame) {
-                            reportError("page load error ${error.errorCode}")
+                            reportError(detail)
                         }
                     }
 
@@ -370,10 +440,11 @@ private fun AvatarWebViewInstance(
 
                 wv.webChromeClient = object : WebChromeClient() {
                     override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-                        Log.d(
-                            TAG,
-                            "console[${consoleMessage.messageLevel()}]: ${consoleMessage.message()} (${consoleMessage.lineNumber()})"
-                        )
+                        val line = "console[${consoleMessage.messageLevel()}]: ${consoleMessage.message()} (${consoleMessage.lineNumber()})"
+                        Log.d(TAG, line)
+                        if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                            AvatarDiagnosticsState.onConsoleError(diagId, line)
+                        }
                         return true
                     }
                 }

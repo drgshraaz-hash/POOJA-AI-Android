@@ -15,6 +15,7 @@ import com.pooja.ai.data.attachment.AttachmentRules
 import com.pooja.ai.data.local.ChatMessageEntity
 import com.pooja.ai.data.local.ConversationEntity
 import com.pooja.ai.data.local.PoojaDatabase
+import com.pooja.ai.data.localai.LocalAiManager
 import com.pooja.ai.data.repository.AiAttachment
 import com.pooja.ai.data.repository.AiTurn
 import com.pooja.ai.data.repository.ConversationRepository
@@ -64,7 +65,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepository = SettingsRepository(application)
     private val db = PoojaDatabase.getDatabase(application)
     private val conversationsRepository = ConversationRepository(db, settingsRepository)
-    private val router = SmartAiRouter(settingsRepository)
+    private val localAiManager = LocalAiManager(application)
+    private val router = SmartAiRouter(settingsRepository, localAiManager = localAiManager)
     private val processor = PhoneCommandProcessor(application)
 
     private val _state = MutableStateFlow(
@@ -106,6 +108,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 personality = settingsRepository.getPersonality()
             )
         }
+    }
+
+    private fun shouldUseLocalRouterOffline(): Boolean {
+        val provider = settingsRepository.getProvider()
+        if (settingsRepository.isLocalAiOnly() || provider == AiProvider.LOCAL) return true
+        if (provider == AiProvider.AUTO && settingsRepository.isPreferLocalAi()) {
+            return try {
+                localAiManager.status().ready
+            } catch (e: Exception) {
+                false
+            }
+        }
+        return false
     }
 
     private fun openConversation(id: Long) {
@@ -529,12 +544,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         onReply(reply)
                         return@launch
                     }
-                    val reply = prefix + OfflineResponder.respond(effectivePrompt)
-                    withContext(Dispatchers.IO) {
-                        conversationsRepository.appendMessage(conversationId, "assistant", reply, "Offline Mode")
+                    if (!shouldUseLocalRouterOffline()) {
+                        val reply = prefix + OfflineResponder.respond(effectivePrompt)
+                        withContext(Dispatchers.IO) {
+                            conversationsRepository.appendMessage(conversationId, "assistant", reply, "Offline Mode")
+                        }
+                        onReply(reply)
+                        return@launch
                     }
-                    onReply(reply)
-                    return@launch
+                    // DREAM Personal AI (on-device) is available/selected — route to
+                    // the local engine even though network is offline.
                 }
 
                 launchGeneration(

@@ -57,6 +57,11 @@ object PoojaAssistantState {
     /** Facial expression key mapped to the 3D avatar (see AvatarExpressions). */
     var expression by mutableStateOf(AvatarExpressions.NEUTRAL)
 
+    // ---- Internal diagnostics (real runtime events, never fabricated) ----
+    var lastError by mutableStateOf<String?>(null)
+    var lastRecognizerEvent by mutableStateOf("idle")
+    var recognizerRestartCount by mutableStateOf(0)
+
     // ---- Real TTS playback state (drives avatar lip-sync; Phase 2) ----
     /**
      * True only between real TTS [UtteranceProgressListener] onStart and
@@ -170,5 +175,6 @@ object PoojaAssistantState {
         ttsAmplitude = 0f
         ttsAudioMode = "idle"
         expression = AvatarExpressions.NEUTRAL
+        lastRecognizerEvent = "stopped"
     }
 }

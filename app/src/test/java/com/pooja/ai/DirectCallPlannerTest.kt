@@ -15,6 +15,29 @@ class DirectCallPlannerTest {
     }
 
     @Test
+    fun directCallModeOnlyAutoCallsUnambiguousUniqueRecipient() {
+        assertTrue(DirectCallPlanner.shouldDirectCall(directCallModeEnabled = true, uniqueRecipient = true))
+        assertFalse(DirectCallPlanner.shouldDirectCall(directCallModeEnabled = false, uniqueRecipient = true))
+        assertFalse(DirectCallPlanner.shouldDirectCall(directCallModeEnabled = true, uniqueRecipient = false))
+        assertFalse(DirectCallPlanner.shouldDirectCall(directCallModeEnabled = false, uniqueRecipient = false))
+        val disabled = DirectCallPlanner.directCallingDisabledMessage("Rahul", "9876543210")
+        assertTrue(disabled.contains("Direct Call Mode"))
+        assertTrue(disabled.contains("Rahul"))
+    }
+
+    @Test
+    fun emergencyNumbersAreRefusedAndContactsPermissionHasGuidance() {
+        val refused = DirectCallPlanner.emergencyCallRefusedMessage("112")
+        assertTrue(refused.contains("emergency"))
+        assertTrue(refused.contains("112"))
+        assertTrue(refused.contains("Dialer"))
+        assertFalse(refused.contains("लग गई"))
+        val contacts = DirectCallPlanner.contactsPermissionRequiredMessage("Rahul")
+        assertTrue(contacts.contains("Contacts"))
+        assertTrue(contacts.contains("Rahul"))
+    }
+
+    @Test
     fun permissionRationaleExplainsUseAndDialerFallback() {
         val rationale = DirectCallPlanner.permissionRationale("राहुल", "+919876543210")
         assertTrue(rationale.contains("CALL_PHONE"))

@@ -77,6 +77,7 @@ import com.pooja.ai.assistant.AssistantLauncher
 import com.pooja.ai.assistant.AssistantMode
 import com.pooja.ai.assistant.PoojaAssistantState
 import com.pooja.ai.ui.components.AiCoreOrb
+import com.pooja.ai.ui.components.Animated2DAvatar
 import com.pooja.ai.ui.components.AiUiState
 import com.pooja.ai.ui.components.AvatarRuntimeState
 import com.pooja.ai.ui.components.AvatarWebConfig
@@ -112,12 +113,11 @@ private fun orbStateFor(mode: AssistantMode): AiUiState = when (mode) {
 }
 
 /**
- * Full-screen premium Voice experience (Phase 2): live 3D female avatar rendered
- * offline in a WebView, wired to the real assistant / TTS engine, with animated
- * blue-white ambient backdrop, captions and hands-free controls.
- *
- * Falls back to the built-in 2D orb automatically if WebView/WebGL/model loading
- * fails at any point (never leaves a blank screen).
+ * Full-screen premium Voice experience: animated 2D female avatar rendered
+ * on-device in Compose Canvas via the centralized Avatar2DStateController,
+ * wired to the real assistant / TTS engine, with animated ambient backdrop,
+ * captions and hands-free controls. Legacy 3D assets remain in the APK for
+ * optional rollback only; Live2D Cubism is not bundled (see runtime boundary).
  */
 @Composable
 fun AvatarVoiceScreen(
@@ -128,9 +128,6 @@ fun AvatarVoiceScreen(
     val state = PoojaAssistantState
     var micGranted by remember { mutableStateOf(AssistantLauncher.hasMicPermission(context)) }
     var autoStartDone by remember { mutableStateOf(false) }
-    var avatarReady by remember { mutableStateOf(false) }
-    var avatarError by remember { mutableStateOf<String?>(null) }
-    var avatarReloadKey by remember { mutableStateOf(0) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -196,40 +193,7 @@ fun AvatarVoiceScreen(
         }
     }
 
-    val avatarConfig = AvatarWebConfig(
-        quality = settingsViewModel.avatarQuality,
-        intensity = settingsViewModel.avatarAnimationIntensity,
-        voiceSync = settingsViewModel.avatarVoiceSyncEnabled,
-        backgroundFx = settingsViewModel.avatarBackgroundFxEnabled
-    )
-    val runtime = AvatarRuntimeState(
-        mode = avatarVisualState(state.mode),
-        ttsActive = state.ttsActive,
-        ttsSession = state.ttsSession,
-        ttsSeq = state.ttsSeq,
-        ttsText = state.ttsText,
-        ttsRate = state.ttsRate,
-        ttsRangeStart = state.ttsRangeStart,
-        ttsRangeEnd = state.ttsRangeEnd,
-        expression = state.expression,
-        ttsAmplitude = state.ttsAmplitude,
-        ttsAmplitudeSeq = state.ttsAmplitudeSeq,
-        ttsAudioMode = state.ttsAudioMode
-    )
-
-    // If the 3D renderer never reports ready (or error) in time, fall back to 2D.
-    // rememberUpdatedState is required: this effect is keyed only on quality, so
-    // it must read the latest ready/error values after the 22s delay.
-    val currentAvatarReady by rememberUpdatedState(avatarReady)
-    val currentAvatarError by rememberUpdatedState(avatarError)
-    LaunchedEffect(avatarConfig.quality, avatarReloadKey) {
-        avatarReady = false
-        avatarError = null
-        delay(22_000)
-        if (!currentAvatarReady && currentAvatarError == null) {
-            avatarError = "3D avatar load timeout"
-        }
-    }
+    val backgroundFxEnabled = settingsViewModel.avatarBackgroundFxEnabled
 
     val dark = isDarkPremiumTheme()
     val palette = if (dark) {
@@ -254,87 +218,21 @@ fun AvatarVoiceScreen(
         AvatarBackdrop(
             mode = state.mode,
             dark = dark,
-            effectsEnabled = avatarConfig.backgroundFx,
+            effectsEnabled = backgroundFxEnabled,
             modifier = Modifier.fillMaxSize()
         )
 
-        if (avatarError == null) {
-            AvatarWebView(
-                config = avatarConfig,
-                runtime = runtime,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 48.dp, bottom = 196.dp),
-                onReady = { avatarReady = true },
-                onError = { message ->
-                    avatarReady = false
-                    avatarError = message.ifBlank { "avatar error" }
-                }
-            )
-            if (!avatarReady) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(bottom = 140.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    CircularProgressIndicator(
-                        color = NeonCyan,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(26.dp)
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "3D अवतार लोड हो रहा है…",
-                        color = palette.onBackdropMuted,
-                        fontSize = 11.sp
-                    )
-                }
-            }
-        } else {
-            // Graceful fallback: the existing built-in 2D orb takes over the stage.
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 24.dp, end = 24.dp, top = 56.dp, bottom = 196.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Box(modifier = Modifier.size(210.dp), contentAlignment = Alignment.Center) {
-                    AiCoreOrb(
-                        state = orbStateFor(state.mode),
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Icon(
-                        imageVector = if (micGranted) Icons.Default.Face else Icons.Default.MicOff,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.92f),
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "3D अवतार लोड नहीं हो सका — सरल 2D मोड चालू है।",
-                    color = palette.onBackdropMuted,
-                    fontSize = 11.sp,
-                    textAlign = TextAlign.Center
-                )
-                TextButton(
-                    onClick = {
-                        avatarReady = false
-                        avatarError = null
-                        avatarReloadKey += 1
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = palette.onBackdrop)
-                ) {
-                    Text(
-                        text = "3D दोबारा कोशिश करें",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
+        // Active avatar: centralized-state animated 2D female avatar.
+        // Lip-sync/blink/expression derive from the real assistant + TTS state;
+        // no WebView/WebGL or Live2D SDK is required.
+        Animated2DAvatar(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 48.dp, bottom = 196.dp),
+            intensity = settingsViewModel.avatarAnimationIntensity,
+            voiceSync = settingsViewModel.avatarVoiceSyncEnabled,
+            backgroundFx = settingsViewModel.avatarBackgroundFxEnabled
+        )
 
         Column(modifier = Modifier.fillMaxSize()) {
             // ---------------- Top status row ----------------

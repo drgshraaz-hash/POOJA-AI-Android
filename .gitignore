@@ -1,10 +1,43 @@
-/build
-/.gradle
-/app/build
-/local.properties
-.DS_Store
-*.iml
-.idea/
+# Gradle / Android build outputs
+.gradle/
+build/
+/app/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+captures/
+.externalNativeBuild/
+.cxx/
 
-# Avatar web tooling
-avatar-src/node_modules
+# IDE / local machine
+.idea/
+*.iml
+.DS_Store
+local.properties
+*.hprof
+
+# Secrets & signing (never commit)
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+secrets.properties
+google-services.json
+keystore.properties
+
+# JS / avatar tooling
+avatar-src/node_modules/
+avatar-src/.bun/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Logs / temp
+*.log
+*.tmp
+*.swp
+*~

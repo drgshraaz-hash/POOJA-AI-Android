@@ -60,6 +60,9 @@ const app = {
   bounds: null,
   width: 1,
   height: 1,
+  webglVersion: '',
+  glbLoaded: false,
+  lastError: '',
   rig: null,
   rigSummary: null,
   rigBones: {},
@@ -225,8 +228,9 @@ function fail(reason) {
   app.failed = true;
   app.ready = false;
   app.paused = true;
+  app.lastError = String(reason || 'unknown error').slice(0, 300);
   releaseGpu();
-  Native.call('onAvatarError', String(reason || 'unknown error').slice(0, 300));
+  Native.call('onAvatarError', app.lastError);
 }
 
 /** Full teardown, called by Kotlin before WebView.destroy() / on page unload. */
@@ -314,6 +318,14 @@ function setupScene() {
     preserveDrawingBuffer: false,
   });
   app.renderer = renderer;
+  try {
+    const gl = renderer.getContext();
+    app.webglVersion = gl
+      ? (renderer.capabilities && renderer.capabilities.isWebGL2 ? 'WebGL2' : 'WebGL1')
+      : '';
+  } catch (e) {
+    app.webglVersion = '';
+  }
   renderer.setClearColor(0x000000, 0);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -568,6 +580,7 @@ function onModelLoaded(gltf) {
   if (app.failed || app.disposed) return;
   try {
     const model = gltf.scene;
+    app.glbLoaded = true;
     app.model = model;
     app.scene.add(model);
     model.updateMatrixWorld(true);
@@ -644,6 +657,8 @@ function stopSpeech() {
   speech.amplitudeSeq = -1;
   speech.audioMode = 'none';
   if (speech.track) speech.track.stop();
+  speech.track = null;
+  speech.schedule = null;
 }
 
 /**
@@ -912,6 +927,12 @@ function debugInfo() {
     failed: app.failed,
     disposed: app.disposed,
     paused: app.paused,
+    webgl: !!app.renderer,
+    webgl2: !!(app.renderer && app.renderer.capabilities && app.renderer.capabilities.isWebGL2),
+    webglVersion: app.webglVersion || '',
+    glbLoaded: !!app.glbLoaded,
+    morphTargetsDetected: app.morphMeshes.length > 0 && app.shapeRegistry.size > 0,
+    lastError: app.lastError || '',
     quality: config.quality,
     state: anim.state,
     expression: anim.expression,
@@ -986,6 +1007,9 @@ window.PoojaAvatar = {
 function boot() {
   if (app.booted || app.disposed || app.failed) return;
   app.booted = true;
+  app.glbLoaded = false;
+  app.lastError = '';
+  app.webglVersion = '';
   try {
     const params = new URLSearchParams(window.location.search);
     const q = params.get('quality');

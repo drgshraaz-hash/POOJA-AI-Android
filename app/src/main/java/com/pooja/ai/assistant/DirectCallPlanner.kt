@@ -18,6 +18,24 @@ object DirectCallPlanner {
     fun initialPhase(hasCallPermission: Boolean): Phase =
         if (hasCallPermission) Phase.ACTION_CALL else Phase.REQUEST_PERMISSION
 
+    /**
+     * Direct Call mode: unambiguous single-contact/single-number calls execute
+     * without an extra confirmation only when the user explicitly enabled it.
+     */
+    fun shouldDirectCall(directCallModeEnabled: Boolean, uniqueRecipient: Boolean): Boolean =
+        directCallModeEnabled && uniqueRecipient
+
+    fun directCallingDisabledMessage(displayName: String, number: String): String =
+        "${displayName.ifBlank { "नंबर" }} ($number) के लिए Direct Call Mode बंद है — पुष्टि के बाद कॉल लगेगी।"
+
+    fun emergencyCallRefusedMessage(number: String): String =
+        "$number emergency नंबर है। सुरक्षा कारणों से DREAM AI emergency नंबर अपने-आप call नहीं करती — " +
+            "कृपया Phone/Dialer खोलकर खुद Dial करें।"
+
+    fun contactsPermissionRequiredMessage(displayName: String): String =
+        "'$displayName' का नंबर ढूँढने के लिए Contacts अनुमति चाहिए। Settings > Apps > DREAM AI > Permissions में " +
+            "Contacts allow करें, या सीधे नंबर बोलकर कॉल करें।"
+
     /** Explanation shown by the runtime-permission activity before requesting CALL_PHONE. */
     fun permissionRationale(displayName: String, number: String): String {
         val who = if (displayName.isBlank()) "इस नंबर" else "$displayName ($number)"

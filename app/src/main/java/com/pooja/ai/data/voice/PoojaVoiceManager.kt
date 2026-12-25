@@ -2,8 +2,11 @@ package com.pooja.ai.data.voice
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
+import android.util.Log
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -55,6 +58,7 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
         const val AUDIO_MODE_TEXT = "tts-text-fallback"
         private const val SYNTH_TIMEOUT_MS = 9000L
         private const val AMPLITUDE_WINDOW_MS = 40
+        private const val TAG = "PoojaTts"
     }
 
     /** A real TextToSpeech voice exposed by the device engine for selection. */
@@ -81,6 +85,18 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
     private val trackLock = Any()
     private val playbackExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager by lazy { appContext.getSystemService(AudioManager::class.java) }
+    private var focusRequest: AudioFocusRequest? = null
+    private var focusHeld = false
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        mainHandler.post {
+            if (change == AudioManager.AUDIOFOCUS_LOSS ||
+                change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                Log.d(TAG, "audio focus lost ($change) — stopping active speech safely")
+                handleAudioFocusLoss()
+            }
+        }
+    }
 
     /**
      * Optional observer for real audio playback events (used by the assistant
@@ -210,6 +226,56 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
         }
     }
 
+    private fun requestAudioFocus() {
+        if (focusHeld) return
+        val mgr = audioManager ?: return
+        try {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(false)
+                .setOnAudioFocusChangeListener(focusListener, mainHandler)
+                .build()
+            focusRequest = request
+            val result = mgr.requestAudioFocus(request)
+            focusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED ||
+                result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED
+            Log.d(TAG, "audio focus request result=$result")
+        } catch (e: Exception) {
+            Log.w(TAG, "audio focus request failed: ${e.localizedMessage}")
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        if (!focusHeld && focusRequest == null) return
+        try {
+            focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
+        } catch (e: Exception) {
+            // ignore
+        }
+        focusHeld = false
+        focusRequest = null
+    }
+
+    private fun handleAudioFocusLoss() {
+        val id = currentUtteranceId ?: return
+        val callback = onDoneCallback
+        cancelSynthTimeout()
+        stopActiveTrack()
+        currentUtteranceId = null
+        currentKind = KIND_NONE
+        currentStarted = false
+        onDoneCallback = null
+        deleteSynthFile()
+        try { tts?.stop() } catch (e: Exception) {}
+        abandonAudioFocus()
+        playbackListener?.onSpeechStop(id)
+        callback?.invoke()
+    }
+
     private fun cancelSynthTimeout() {
         synthTimeout?.let { mainHandler.removeCallbacks(it) }
         synthTimeout = null
@@ -242,6 +308,7 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
         currentStarted = false
         onDoneCallback = null
         deleteSynthFile()
+        abandonAudioFocus()
         when {
             error -> playbackListener?.onSpeechError(id)
             notifyDone -> playbackListener?.onSpeechDone(id)
@@ -259,6 +326,7 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
         currentStarted = false
         onDoneCallback = null
         deleteSynthFile()
+        abandonAudioFocus()
         try { tts?.stop() } catch (e: Exception) {}
         if (previous != null) playbackListener?.onSpeechStop(previous)
     }
@@ -411,6 +479,8 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
         val pcm = decoded.pcm16
         var offset = 0
         var lastEnvIndex = -1
+        var lastProgressChar = -1
+        var lastProgressAt = 0L
         var completed = false
         var failed = false
         val startElapsed = SystemClock.elapsedRealtime()
@@ -440,6 +510,24 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
                         mainHandler.post {
                             if (isPlaybackCurrent(id, token) && currentStarted) {
                                 playbackListener?.onSpeechAmplitude(id, amplitude)
+                            }
+                        }
+                    }
+                }
+                // Keep the text-viseme schedule aligned to actual synthesized
+                // audio progress (character offset derived from playback head).
+                val nowMs = SystemClock.elapsedRealtime()
+                if (text.isNotEmpty() && decoded.frameCount > 0 &&
+                    nowMs - lastProgressAt >= 100L) {
+                    val ratio = (head.toDouble() / decoded.frameCount.toDouble()).coerceIn(0.0, 1.0)
+                    val charPos = min(text.length, (ratio * text.length).toInt())
+                    if (charPos != lastProgressChar) {
+                        lastProgressChar = charPos
+                        lastProgressAt = nowMs
+                        val rangeEnd = min(text.length, charPos + 1)
+                        mainHandler.post {
+                            if (isPlaybackCurrent(id, token) && currentStarted) {
+                                playbackListener?.onSpeechRange(id, charPos, rangeEnd)
                             }
                         }
                     }
@@ -607,6 +695,7 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
             return
         }
         stopInternal()
+        requestAudioFocus()
 
         val id = "pooja_tts_${System.nanoTime()}"
         currentUtteranceId = id
@@ -662,6 +751,7 @@ class PoojaVoiceManager(context: Context, private val onInitStatus: (Boolean) ->
         currentStarted = false
         onDoneCallback = null
         deleteSynthFile()
+        abandonAudioFocus()
         if (previous != null) playbackListener?.onSpeechStop(previous)
         playbackListener = null
         try {

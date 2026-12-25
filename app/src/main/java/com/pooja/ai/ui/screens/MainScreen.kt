@@ -64,9 +64,14 @@ import com.pooja.ai.data.local.MemoryEntity
 import com.pooja.ai.data.repository.AiAttachment
 import com.pooja.ai.scanner.ScanFilter
 import com.pooja.ai.ui.components.AiCoreOrb
+import com.pooja.ai.ui.components.Animated2DAvatar
 import com.pooja.ai.ui.components.AiUiState
 import com.pooja.ai.ui.components.AudioWaveform
+import com.pooja.ai.ui.components.AvatarRuntimeState
+import com.pooja.ai.ui.components.AvatarWebConfig
+import com.pooja.ai.ui.components.AvatarWebView
 import com.pooja.ai.ui.components.GlassCard
+import com.pooja.ai.ui.components.avatarVisualState
 import com.pooja.ai.ui.components.MarkdownText
 import com.pooja.ai.ui.components.PremiumBackground
 import com.pooja.ai.ui.theme.DangerRed
@@ -85,6 +90,8 @@ import java.util.Locale
 fun MainScreen(settingsViewModel: SettingsViewModel = viewModel()) {
     val chatViewModel: ChatViewModel = viewModel()
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    var showPrivacy by rememberSaveable { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("Home", "Scan", "Voice", "Yaadein", "Chat")
 
@@ -96,11 +103,20 @@ fun MainScreen(settingsViewModel: SettingsViewModel = viewModel()) {
         SettingsScreen(
             settingsViewModel = settingsViewModel,
             chatViewModel = chatViewModel,
-            onBack = { showSettings = false }
+            onBack = { showSettings = false },
+            onOpenDiagnostics = {
+                showSettings = false
+                showDiagnostics = true
+            },
+            onOpenPrivacyCenter = {
+                showSettings = false
+                showPrivacy = true
+            }
         )
         return
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     PremiumBackground {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -129,19 +145,36 @@ fun MainScreen(settingsViewModel: SettingsViewModel = viewModel()) {
                             letterSpacing = 2.sp
                         )
                     }
-                    IconButton(
-                        onClick = { showSettings = true },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), CircleShape)
-                    ) {
-                        Icon(
-                            Icons.Default.Settings,
-                            contentDescription = "Settings",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { showDiagnostics = true },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), CircleShape)
+                        ) {
+                            Icon(
+                                Icons.Default.BugReport,
+                                contentDescription = "Diagnostics",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        IconButton(
+                            onClick = { showSettings = true },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), CircleShape)
+                        ) {
+                            Icon(
+                                Icons.Default.Settings,
+                                contentDescription = "Settings",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             },
@@ -198,6 +231,26 @@ fun MainScreen(settingsViewModel: SettingsViewModel = viewModel()) {
                 }
             }
         }
+    }
+    if (showDiagnostics) {
+        DiagnosticsScreen(
+            onBack = { showDiagnostics = false },
+            onOpenSettings = {
+                showDiagnostics = false
+                showSettings = true
+            }
+        )
+    }
+    if (showPrivacy) {
+        PrivacyPermissionsScreen(
+            settingsViewModel = settingsViewModel,
+            onBack = { showPrivacy = false },
+            onOpenSettings = {
+                showPrivacy = false
+                showSettings = true
+            }
+        )
+    }
     }
 }
 
@@ -320,6 +373,9 @@ private fun VoiceAssistantScreen(compact: Boolean, settingsViewModel: SettingsVi
     var batteryPct by remember { mutableStateOf(readBatteryPercent(context)) }
     var online by remember { mutableStateOf(isNetworkOnline(context)) }
     var autoStartDone by rememberSaveable { mutableStateOf(false) }
+    var homeAvatarReady by remember { mutableStateOf(false) }
+    var homeAvatarError by remember { mutableStateOf<String?>(null) }
+    var homeAvatarReloadKey by remember { mutableStateOf(0) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -393,6 +449,38 @@ private fun VoiceAssistantScreen(compact: Boolean, settingsViewModel: SettingsVi
             micGranted = AssistantLauncher.hasMicPermission(context)
             notifGranted = hasNotificationPermission(context)
             delay(2500)
+        }
+    }
+
+    val homeAvatarConfig = AvatarWebConfig(
+        quality = settingsViewModel.avatarQuality,
+        intensity = settingsViewModel.avatarAnimationIntensity,
+        voiceSync = settingsViewModel.avatarVoiceSyncEnabled,
+        backgroundFx = settingsViewModel.avatarBackgroundFxEnabled
+    )
+    val homeAvatarRuntime = AvatarRuntimeState(
+        mode = avatarVisualState(state.mode),
+        ttsActive = state.ttsActive,
+        ttsSession = state.ttsSession,
+        ttsSeq = state.ttsSeq,
+        ttsText = state.ttsText,
+        ttsRate = state.ttsRate,
+        ttsRangeStart = state.ttsRangeStart,
+        ttsRangeEnd = state.ttsRangeEnd,
+        expression = state.expression,
+        ttsAmplitude = state.ttsAmplitude,
+        ttsAmplitudeSeq = state.ttsAmplitudeSeq,
+        ttsAudioMode = state.ttsAudioMode
+    )
+    val currentHomeAvatarReady by rememberUpdatedState(homeAvatarReady)
+    val currentHomeAvatarError by rememberUpdatedState(homeAvatarError)
+    LaunchedEffect(settingsViewModel.avatar3DEnabled, settingsViewModel.avatarQuality, homeAvatarReloadKey) {
+        if (!settingsViewModel.avatar3DEnabled) return@LaunchedEffect
+        homeAvatarReady = false
+        homeAvatarError = null
+        delay(25_000)
+        if (!currentHomeAvatarReady && currentHomeAvatarError == null) {
+            homeAvatarError = "3D avatar load timeout"
         }
     }
 
@@ -480,26 +568,85 @@ private fun VoiceAssistantScreen(compact: Boolean, settingsViewModel: SettingsVi
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(if (compact) 240.dp else 272.dp)
-                .clickable { startOrListen() }
-        ) {
-            AiCoreOrb(
-                state = uiState,
-                modifier = Modifier.fillMaxSize()
-            )
-            Icon(
-                imageVector = when {
-                    state.isPaused -> Icons.Default.MicOff
-                    state.serviceActive && state.mode == AssistantMode.SPEAKING -> Icons.Default.GraphicEq
-                    else -> Icons.Default.Mic
-                },
-                contentDescription = "Start Listening",
-                tint = Color.White.copy(alpha = 0.92f),
-                modifier = Modifier.size(32.dp)
-            )
+        if (settingsViewModel.avatar3DEnabled && homeAvatarError == null) {
+            // Main assistant screen now shows the real 3D DREAM AI avatar stage
+            // (same WebView renderer + real TTS lip-sync as the Voice tab).
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (compact) 300.dp else 340.dp)
+                    .clip(RoundedCornerShape(28.dp))
+            ) {
+                AvatarWebView(
+                    config = homeAvatarConfig,
+                    runtime = homeAvatarRuntime,
+                    modifier = Modifier.fillMaxSize(),
+                    onReady = { homeAvatarReady = true },
+                    onError = { message ->
+                        homeAvatarReady = false
+                        homeAvatarError = message.ifBlank { "avatar error" }
+                    }
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clickable { startOrListen() }
+                )
+                if (!homeAvatarReady) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        CircularProgressIndicator(
+                            color = MaterialTheme.colorScheme.primary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "3D अवतार लोड हो रहा है…",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        } else {
+            // Active avatar: centralized-state animated 2D female avatar.
+            // Works offline with no WebView/WebGL dependency; lip-sync is driven
+            // by real TTS amplitude/playback flags from PoojaAssistantState.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (compact) 270.dp else 320.dp)
+                    .clip(RoundedCornerShape(28.dp))
+            ) {
+                Animated2DAvatar(
+                    modifier = Modifier.fillMaxSize(),
+                    intensity = settingsViewModel.avatarAnimationIntensity,
+                    voiceSync = settingsViewModel.avatarVoiceSyncEnabled,
+                    backgroundFx = settingsViewModel.avatarBackgroundFxEnabled,
+                    onClick = { startOrListen() }
+                )
+            }
+            if (settingsViewModel.avatar3DEnabled && homeAvatarError != null) {
+                Text(
+                    text = "3D अवतार लोड नहीं हो सका: $homeAvatarError — 2D मोड चालू है।",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 10.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+                TextButton(
+                    onClick = {
+                        homeAvatarReady = false
+                        homeAvatarError = null
+                        homeAvatarReloadKey += 1
+                    }
+                ) {
+                    Text("3D दोबारा कोशिश करें", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
 
         AudioWaveform(
@@ -1169,8 +1316,44 @@ fun YaadeinScreen(viewModel: MemoryViewModel = viewModel()) {
     val selectedCategory = "Personal"
     var searchQuery by remember { mutableStateOf("") }
     var editingMemory by remember { mutableStateOf<MemoryEntity?>(null) }
+    var pendingImportReplace by remember { mutableStateOf(false) }
 
     val memories = viewModel.memories
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) viewModel.exportBackup(uri)
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val replace = pendingImportReplace
+        pendingImportReplace = false
+        if (uri != null) viewModel.importBackup(uri, replace)
+    }
+    var showClearConfirm by remember { mutableStateOf(false) }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("सभी यादें हटाएँ?") },
+            text = {
+                Text("यह ${memories.size} saved long-term memories को हमेशा के लिए delete कर देगा। Chat history अलग रहेगी। Backup export पहले कर सकते हैं।")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearAllMemories()
+                        showClearConfirm = false
+                    }
+                ) { Text("हाँ, सभी हटाएँ", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     editingMemory?.let { memory ->
         var editTitle by remember(memory.id) { mutableStateOf(memory.title) }
@@ -1228,11 +1411,22 @@ fun YaadeinScreen(viewModel: MemoryViewModel = viewModel()) {
             .fillMaxSize()
             .padding(16.dp)
     ) {
-        Text(
-            "यादें (Long-Term Memory / Yaadein)",
-            color = MaterialTheme.colorScheme.onBackground,
-            style = MaterialTheme.typography.titleLarge
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "यादें (Long-Term Memory / Yaadein)",
+                color = MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f)
+            )
+            if (memories.isNotEmpty()) {
+                TextButton(onClick = { showClearConfirm = true }) {
+                    Text("Clear All", color = MaterialTheme.colorScheme.error, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             "बोलकर या लिखकर कहिए 'याद रखो कि ...' — DREAM AI इसे सहेज लेगा और बातचीत में याद रखेगा।",
@@ -1252,6 +1446,81 @@ fun YaadeinScreen(viewModel: MemoryViewModel = viewModel()) {
             shape = RoundedCornerShape(16.dp),
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") }
         )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // ---------------- MEMORY BACKUP / RESTORE (SAF JSON) ----------------
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Text("Memory Backup / Restore", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "यादों का versioned JSON backup कहीं भी सेव करें या दूसरी फ़ाइल से restore करें। Merge duplicates छोड़ता है; Replace पुरानी यादें बदल देता है।",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 10.sp
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                exportBackupLauncher.launch("dream-ai-memories-backup.json")
+                            } catch (e: Exception) {
+                                // Picker unavailable; feedback is shown by ViewModel only on write.
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Text("Export Backup", fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            pendingImportReplace = false
+                            try {
+                                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            } catch (e: Exception) {
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Text("Restore (Merge)", fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        pendingImportReplace = true
+                        try {
+                            importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        } catch (e: Exception) {
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Restore (Replace All)", fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                }
+                if (viewModel.backupFeedback.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        viewModel.backupFeedback,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(12.dp))
 

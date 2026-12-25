@@ -302,6 +302,7 @@ class AiRepository {
                 adaptationGuidance
             )
             AiProvider.AUTO -> throw IllegalArgumentException("Auto mode must be resolved before calling a provider")
+            AiProvider.LOCAL -> throw IllegalArgumentException("DREAM Personal AI is routed by SmartAiRouter, not cloud HTTP")
         }
     }
 
@@ -385,8 +386,8 @@ class AiRepository {
         adaptationGuidance: String = ""
     ): Request {
         val endpoint = when (config.provider) {
-            AiProvider.DEEPSEEK -> "$DEEPSEEK_BASE/chat/completions"
-            else -> "${normalizedCustomBase(config)}/chat/completions"
+            AiProvider.CUSTOM -> normalizedCustomBase(config) + "/chat/completions"
+            else -> throw IllegalArgumentException("${config.provider.label} cloud API endpoint नहीं है")
         }
         val systemPrompt = buildSystemPrompt(personality, memoryContext, webContext, adaptationGuidance)
         val payload = JsonObject().apply {
@@ -536,7 +537,7 @@ class AiRepository {
             val models = when (config.provider) {
                 AiProvider.GEMINI -> parseGeminiModels(body)
                 AiProvider.DEEPSEEK, AiProvider.CUSTOM -> parseOpenAiModels(body)
-                AiProvider.AUTO -> emptyList()
+                AiProvider.AUTO, AiProvider.LOCAL -> emptyList()
             }
             // Verify the selected model is actually available; never silently fall back.
             if (config.provider != AiProvider.CUSTOM &&
@@ -570,6 +571,9 @@ class AiRepository {
     ): Result<List<String>> = withContext(Dispatchers.IO) {
         if (provider == AiProvider.AUTO) {
             return@withContext Result.failure(Exception("Auto Mode की Models नहीं होतीं; Gemini या DeepSeek चुनें।"))
+        }
+        if (provider == AiProvider.LOCAL) {
+            return@withContext Result.failure(Exception("DREAM Personal AI offline model है — GGUF फ़ाइल import/download करें, API models सूची नहीं है।"))
         }
         if (apiKey.isBlank()) {
             return@withContext Result.failure(Exception("Models लाने के लिए पहले ${provider.label} API Key डालें।"))
@@ -616,6 +620,7 @@ class AiRepository {
         AiProvider.DEEPSEEK -> "$DEEPSEEK_BASE/models"
         AiProvider.CUSTOM -> "${normalizedCustomBase(config)}/models"
         AiProvider.AUTO -> throw IllegalArgumentException("Auto mode has no models endpoint")
+        AiProvider.LOCAL -> throw IllegalArgumentException("Local model has no models endpoint")
     }
 
     /**
@@ -659,6 +664,9 @@ class AiRepository {
         if (config.provider == AiProvider.AUTO) {
             return "Auto Mode सीधे API नहीं बुलाता; Gemini/DeepSeek चुनें।"
         }
+        if (config.provider == AiProvider.LOCAL) {
+            return "DREAM Personal AI offline provider है; यह cloud API नहीं बुलाता।"
+        }
         if (config.apiKey.isBlank()) {
             return "API Key खाली है। कृपया Settings में API Key डालें और Save करें।"
         }
@@ -685,6 +693,9 @@ class AiRepository {
     private fun validateConfigForConnection(config: ApiConfig): String? {
         if (config.provider == AiProvider.AUTO) {
             return "Auto Mode के लिए अलग Connection Test नहीं है; Gemini या DeepSeek की Key जाँचें।"
+        }
+        if (config.provider == AiProvider.LOCAL) {
+            return "DREAM Personal AI offline model status Settings में देखें (API Key ज़रूरी नहीं)।"
         }
         if (config.apiKey.isBlank()) {
             return "API Key खाली है। कृपया पहले API Key डालें।"

@@ -1,6 +1,9 @@
 package com.pooja.ai.viewmodel
 
 import android.app.Application
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -13,7 +16,12 @@ import com.pooja.ai.data.settings.ApiConfig
 import com.pooja.ai.data.settings.AvatarQuality
 import com.pooja.ai.data.settings.PersonaMode
 import com.pooja.ai.data.settings.Personality
+import com.pooja.ai.data.localai.LocalAiManager
+import com.pooja.ai.data.localai.LocalAiPolicy
+import com.pooja.ai.data.localai.LocalAiStatus
 import com.pooja.ai.data.settings.SettingsRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 enum class ConnectionStatus {
@@ -39,6 +47,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val repository = SettingsRepository(application)
     private val aiRepository = AiRepository()
+    private val localAiManager = LocalAiManager(application)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var localAiJob: Job? = null
 
     var activeProvider by mutableStateOf(repository.getProvider())
         private set
@@ -88,7 +99,31 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     var webSearchEnabled by mutableStateOf(repository.isWebSearchEnabled())
         private set
 
-    // 3D avatar settings
+    var directCallEnabled by mutableStateOf(repository.isDirectCallEnabled())
+        private set
+
+    var preferLocalAi by mutableStateOf(repository.isPreferLocalAi())
+        private set
+
+    var localAiOnly by mutableStateOf(repository.isLocalAiOnly())
+        private set
+
+    var localAiStatus by mutableStateOf<LocalAiStatus?>(null)
+        private set
+
+    var localAiBusy by mutableStateOf(false)
+        private set
+
+    var localAiProgressLabel by mutableStateOf("")
+        private set
+
+    var localAiProgressPercent by mutableStateOf<Int?>(null)
+        private set
+
+    var localAiFeedback by mutableStateOf("")
+        private set
+
+    // Legacy 3D avatar setting (rollback/experimental only; active avatar is 2D)
     var avatar3DEnabled by mutableStateOf(repository.isAvatar3DEnabled())
         private set
 
@@ -107,9 +142,21 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     var networkOnline by mutableStateOf(checkOnline())
         private set
 
+    init {
+        refreshLocalAiStatus()
+    }
+
     fun refreshNetworkStatus() {
         val current = checkOnline()
         if (current != networkOnline) networkOnline = current
+    }
+
+    fun refreshLocalAiStatus() {
+        try {
+            localAiStatus = localAiManager.status()
+        } catch (e: Exception) {
+            localAiFeedback = "Local AI status पढ़ी नहीं जा सकी: ${e.localizedMessage ?: "error"}"
+        }
     }
 
     private fun checkOnline(): Boolean {
@@ -163,11 +210,19 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun isProviderConfigured(provider: AiProvider): Boolean {
         if (!provider.isRealProvider) return false
+        if (provider == AiProvider.LOCAL) {
+            refreshLocalAiStatus()
+            return localAiStatus?.ready == true
+        }
         val state = providerStates[provider] ?: return false
         return state.apiKey.isNotBlank() && state.model.isNotBlank()
     }
 
     fun saveApiKey(provider: AiProvider) {
+        if (provider == AiProvider.LOCAL) {
+            refreshLocalAiStatus()
+            return
+        }
         val state = stateFor(provider)
         val trimmed = state.apiKey.trim()
         if (trimmed.isBlank()) {
@@ -239,6 +294,23 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun testConnection(provider: AiProvider) {
+        if (provider == AiProvider.LOCAL) {
+            refreshLocalAiStatus()
+            val status = localAiStatus
+            val ready = status?.ready == true
+            updateProviderState(provider) {
+                it.copy(
+                    isTesting = false,
+                    connectionStatus = if (ready) ConnectionStatus.CONNECTED else ConnectionStatus.ERROR,
+                    statusMessage = if (ready) {
+                        "DREAM Personal AI तैयार है (on-device inference)।"
+                    } else {
+                        status?.blockingReason ?: status?.statusText ?: "DREAM Personal AI तैयार नहीं है।"
+                    }
+                )
+            }
+            return
+        }
         val state = stateFor(provider)
         val trimmedKey = state.apiKey.trim()
         if (trimmedKey.isBlank()) {
@@ -315,6 +387,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun fetchModels(provider: AiProvider) {
         if (provider == AiProvider.AUTO) return
+        if (provider == AiProvider.LOCAL) {
+            refreshLocalAiStatus()
+            updateProviderState(provider) {
+                it.copy(
+                    statusMessage = localAiStatus?.statusText ?: "DREAM Personal AI offline GGUF model है — Settings में model import/download करें।"
+                )
+            }
+            return
+        }
         val state = stateFor(provider)
         val key = state.apiKey.trim()
         if (key.isBlank()) {
@@ -360,6 +441,113 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 }
             )
         }
+    }
+
+    fun updateDirectCallEnabled(enabled: Boolean) {
+        directCallEnabled = enabled
+        repository.setDirectCallEnabled(enabled)
+    }
+
+    fun updatePreferLocalAi(enabled: Boolean) {
+        preferLocalAi = enabled
+        repository.setPreferLocalAi(enabled)
+    }
+
+    fun updateLocalAiOnly(enabled: Boolean) {
+        localAiOnly = enabled
+        repository.setLocalAiOnly(enabled)
+        notifyAssistant()
+    }
+
+    private fun publishLocalProgress(downloadedBytes: Long, totalBytes: Long?, label: String) {
+        val percent = if (totalBytes != null && totalBytes > 0L) {
+            LocalAiPolicy.progressPercent(downloadedBytes, totalBytes)
+        } else {
+            null
+        }
+        mainHandler.post {
+            localAiProgressLabel = if (totalBytes != null && totalBytes > 0L) {
+                "$label ${LocalAiPolicy.formatBytes(downloadedBytes)} / ${LocalAiPolicy.formatBytes(totalBytes)} ($percent%)"
+            } else {
+                "$label ${LocalAiPolicy.formatBytes(downloadedBytes)}"
+            }
+            localAiProgressPercent = percent
+        }
+    }
+
+    private fun startLocalAiTask(
+        startLabel: String,
+        block: suspend (onProgress: (Long, Long?, String) -> Unit) -> Result<String>
+    ) {
+        if (localAiBusy) return
+        localAiBusy = true
+        localAiFeedback = startLabel
+        localAiProgressLabel = startLabel
+        localAiProgressPercent = null
+        localAiJob = viewModelScope.launch {
+            try {
+                val result = block { downloaded, total, label ->
+                    publishLocalProgress(downloaded, total, label)
+                }
+                result.fold(
+                    onSuccess = { message ->
+                        localAiFeedback = message
+                        updateProviderState(AiProvider.LOCAL) {
+                            it.copy(statusMessage = message)
+                        }
+                    },
+                    onFailure = { error ->
+                        localAiFeedback = error.localizedMessage ?: "Local AI operation विफल रहा।"
+                        updateProviderState(AiProvider.LOCAL) {
+                            it.copy(statusMessage = localAiFeedback)
+                        }
+                    }
+                )
+            } catch (e: CancellationException) {
+                localAiFeedback = "Local model task रद्द कर दिया गया।"
+                throw e
+            } catch (e: Exception) {
+                localAiFeedback = e.localizedMessage ?: "Local AI operation विफल रहा।"
+            } finally {
+                localAiBusy = false
+                localAiProgressLabel = ""
+                localAiProgressPercent = null
+                localAiJob = null
+                refreshLocalAiStatus()
+            }
+        }
+    }
+
+    fun importLocalModel(uri: Uri) {
+        startLocalAiTask("Model import हो रहा है…") { onProgress ->
+            localAiManager.importModel(uri, onProgress)
+        }
+    }
+
+    fun downloadLocalModel(url: String, sha256: String) {
+        startLocalAiTask("Model download शुरू हो रहा है…") { onProgress ->
+            localAiManager.downloadModel(url, sha256, onProgress)
+        }
+    }
+
+    fun cancelLocalAiTask() {
+        localAiManager.cancel()
+        localAiJob?.cancel()
+        localAiJob = null
+        if (localAiBusy) {
+            localAiBusy = false
+            localAiFeedback = "Local model task रद्द कर दिया गया।"
+        }
+        localAiProgressLabel = ""
+        localAiProgressPercent = null
+        refreshLocalAiStatus()
+    }
+
+    fun deleteLocalModel() {
+        if (localAiBusy) cancelLocalAiTask()
+        val removed = localAiManager.deleteModel()
+        localAiFeedback = if (removed) "Local GGUF model delete कर दिया गया।" else "कोई installed model नहीं मिला।"
+        refreshLocalAiStatus()
     }
 
     fun updateWebSearchEnabled(enabled: Boolean) {

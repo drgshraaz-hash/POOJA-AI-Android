@@ -919,70 +919,165 @@ class PhoneCommandProcessor(private val context: Context) {
     private fun findPhoneNumberInMessage(t: String): String? =
         CommandTextParser.findPhoneNumberInMessage(t)
 
-    private suspend fun lookupRecipients(nameQuery: String): List<Pair<String, String>> {
+    private suspend fun loadContactRows(): List<ContactPhoneRow> {
         if (!hasPermission(Manifest.permission.READ_CONTACTS)) return emptyList()
-        val queryText = nameQuery.trim()
-        if (queryText.isBlank()) return emptyList()
         return withContext(Dispatchers.IO) {
-            val found = LinkedHashMap<String, Pair<String, String>>()
+            val rows = ArrayList<ContactPhoneRow>()
             try {
                 val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
                 val projection = arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
                     ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                     ContactsContract.CommonDataKinds.Phone.NUMBER
                 )
-                val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
-                val args = arrayOf("%$queryText%")
-                context.contentResolver.query(uri, projection, selection, args, null)?.use { cursor ->
+                context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
                     val nameCol = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                     val numberCol = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                    while (cursor.moveToNext() && found.size < 6) {
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
                         val name = cursor.getString(nameCol)?.trim().orEmpty()
                         val number = cursor.getString(numberCol)?.trim().orEmpty()
+                        if (name.isBlank()) continue
                         val digits = number.filter { it.isDigit() }
-                        if (name.isBlank() || digits.length < 7) continue
-                        val key = "$name|${digits.takeLast(10)}"
-                        if (!found.containsKey(key)) {
-                            found[key] = Pair(name, number)
-                        }
+                        if (digits.length < 3) continue
+                        rows.add(ContactPhoneRow(id, name, number))
                     }
                 }
             } catch (e: Exception) {
-                // Return whatever was collected.
+                // Return whatever was collected; caller reports not found honestly.
             }
-            // Exact (case-insensitive) name matches first, then partial matches.
-            val lowerQuery = queryText.lowercase(Locale("hi", "IN"))
-            found.values.sortedBy { option ->
-                val lowerName = option.first.lowercase(Locale("hi", "IN"))
-                when {
-                    lowerName == lowerQuery -> 0
-                    lowerName.startsWith(lowerQuery) -> 1
-                    else -> 2
+            rows
+        }
+    }
+
+    private suspend fun lookupRecipients(nameQuery: String): List<Pair<String, String>> {
+        val queryText = nameQuery.trim()
+        if (queryText.isBlank()) return emptyList()
+        val rows = loadContactRows()
+        return when (val resolved = ContactMatcher.resolve(queryText, rows)) {
+            is ContactResolution.Unique -> listOf(resolved.displayName to resolved.number)
+            is ContactResolution.Ambiguous -> resolved.options
+            is ContactResolution.None -> {
+                // Fallback: relation saved in memory (e.g. "पत्नी का नाम / नंबर").
+                val memories = withContext(Dispatchers.IO) {
+                    try { memoryDao.searchMemories(queryText) } catch (e: Exception) { emptyList() }
+                }
+                for (memory in memories) {
+                    val number = Regex("(?:\\+?91[\\s-]?)?[6-9]\\d{9}").find(memory.content)?.value
+                    if (number != null) return listOf(memory.title to number)
+                    val nameMatch = Regex("(?:नाम|name)\\s*(?:है|is)?\\s*[:\\-]?\\s*([\\p{L}\\s]{2,40})").find(memory.content)
+                    val name = nameMatch?.groupValues?.getOrNull(1)?.trim()
+                    if (!name.isNullOrBlank()) {
+                        val second = ContactMatcher.resolve(name, rows)
+                        when (second) {
+                            is ContactResolution.Unique -> return listOf(second.displayName to second.number)
+                            is ContactResolution.Ambiguous -> return second.options
+                            is ContactResolution.None -> Unit
+                        }
+                    }
+                }
+                emptyList()
+            }
+        }
+    }
+
+    private sealed class ContactTarget {
+        data class DirectNumber(val number: String) : ContactTarget()
+        data class Unique(
+            val displayName: String,
+            val number: String,
+            val fromMemory: Boolean
+        ) : ContactTarget()
+        data class Ambiguous(val options: List<Pair<String, String>>) : ContactTarget()
+        data class MissingPermission(val permanentlyDenied: Boolean) : ContactTarget()
+        data class NotFound(val hadPermission: Boolean) : ContactTarget()
+    }
+
+    private suspend fun requestContactsPermission(): String {
+        var requestId = 0L
+        return try {
+            val deferred = CompletableDeferred<String>()
+            requestId = ContactsPermissionBridge.register { result ->
+                if (!deferred.isCompleted) deferred.complete(result)
+            }
+            val intent = ContactsPermissionActivity.intent(context, requestId)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!launch(intent)) {
+                ContactsPermissionBridge.reset(requestId)
+                return "LAUNCH_FAILED"
+            }
+            withTimeoutOrNull(120_000L) { deferred.await() } ?: run {
+                ContactsPermissionBridge.reset(requestId)
+                "CANCELLED"
+            }
+        } catch (e: Exception) {
+            ContactsPermissionBridge.reset(requestId)
+            "CANCELLED"
+        }
+    }
+
+    /**
+     * Resolves a spoken/typed name or number. If READ_CONTACTS is missing for a
+     * name lookup, shows the contextual permission dialog first (unless the
+     * user permanently denied it, in which case we guide them to app settings).
+     */
+    private suspend fun resolveContactTarget(nameQuery: String, fullText: String): ContactTarget {
+        val directNumber = findPhoneNumberInMessage(fullText)
+        if (directNumber != null) return ContactTarget.DirectNumber(directNumber)
+
+        val name = nameQuery.trim()
+        if (name.isBlank()) return ContactTarget.NotFound(hasPermission(Manifest.permission.READ_CONTACTS))
+
+        if (!hasPermission(Manifest.permission.READ_CONTACTS)) {
+            val permanentlyDenied = ContactPermissionPolicy.isContactsPermanentlyDenied(context)
+            val result = if (permanentlyDenied) "DENIED_PERMANENT" else requestContactsPermission()
+            if (result != "GRANTED" && !hasPermission(Manifest.permission.READ_CONTACTS)) {
+                return ContactTarget.MissingPermission(permanentlyDenied || result == "DENIED_PERMANENT")
+            }
+        }
+
+        val rows = loadContactRows()
+        when (val resolved = ContactMatcher.resolve(name, rows)) {
+            is ContactResolution.Unique -> return ContactTarget.Unique(
+                resolved.displayName,
+                resolved.number,
+                fromMemory = false
+            )
+            is ContactResolution.Ambiguous -> return ContactTarget.Ambiguous(resolved.options)
+            is ContactResolution.None -> Unit
+        }
+
+        // Memory fallback (untrusted: always requires confirmation, never direct-called).
+        val memories = withContext(Dispatchers.IO) {
+            try { memoryDao.searchMemories(name) } catch (e: Exception) { emptyList() }
+        }
+        for (memory in memories) {
+            val number = Regex("(?:\\+?91[\\s-]?)?[6-9]\\d{9}").find(memory.content)?.value
+            if (number != null) {
+                return ContactTarget.Unique(memory.title, number, fromMemory = true)
+            }
+            val nameMatch = Regex("(?:नाम|name)\\s*(?:है|is)?\\s*[:\\-]?\\s*([\\p{L}\\s]{2,40})").find(memory.content)
+            val savedName = nameMatch?.groupValues?.getOrNull(1)?.trim()
+            if (!savedName.isNullOrBlank()) {
+                when (val second = ContactMatcher.resolve(savedName, rows)) {
+                    is ContactResolution.Unique -> return ContactTarget.Unique(
+                        second.displayName,
+                        second.number,
+                        fromMemory = true
+                    )
+                    is ContactResolution.Ambiguous -> return ContactTarget.Ambiguous(second.options)
+                    is ContactResolution.None -> Unit
                 }
             }
         }
+        return ContactTarget.NotFound(hadPermission = true)
     }
 
     private suspend fun findRecipients(nameQuery: String, fullText: String): List<Pair<String, String>> {
         val directNumber = findPhoneNumberInMessage(fullText)
         if (directNumber != null) return listOf(Pair("Number $directNumber", directNumber))
-        val contacts = lookupRecipients(nameQuery)
-        if (contacts.isNotEmpty()) return contacts
-        // Fallback: relation saved in memory (e.g. "पत्नी का नाम / नंबर").
-        val memories = withContext(Dispatchers.IO) {
-            try { memoryDao.searchMemories(nameQuery) } catch (e: Exception) { emptyList() }
-        }
-        for (memory in memories) {
-            val number = Regex("(?:\\+?91[\\s-]?)?[6-9]\\d{9}").find(memory.content)?.value
-            if (number != null) return listOf(Pair(memory.title, number))
-            val nameMatch = Regex("(?:नाम|name)\\s*(?:है|is)?\\s*[:\\-]?\\s*([\\p{L}\\s]{2,40})").find(memory.content)
-            val name = nameMatch?.groupValues?.getOrNull(1)?.trim()
-            if (!name.isNullOrBlank()) {
-                val resolved = lookupRecipients(name)
-                if (resolved.isNotEmpty()) return resolved
-            }
-        }
-        return emptyList()
+        return lookupRecipients(nameQuery)
     }
 
     private fun extractRecipientName(t: String): String =
@@ -993,30 +1088,74 @@ class PhoneCommandProcessor(private val context: Context) {
         if (name.isBlank() && findPhoneNumberInMessage(t) == null) {
             return CommandOutcome.Reply("किसे कॉल करना है? नाम बोलिए, जैसे 'राहुल को कॉल लगाओ'।")
         }
-        val recipients = findRecipients(name, t)
-        if (recipients.isEmpty()) {
-            return CommandOutcome.Reply(
-                if (!hasPermission(Manifest.permission.READ_CONTACTS))
-                    "'$name' का नंबर खोजने के लिए Contacts permission चाहिए। Settings > Permissions में Contacts allow करें, या नंबर बोलिए।"
-                else
-                    "Contacts में '$name' नाम का कोई नंबर नहीं मिला। आप memory में '${name} का नंबर ...' याद रख सकते हैं या नंबर बोल सकते हैं।"
-            )
+        return when (val target = resolveContactTarget(name, t)) {
+            is ContactTarget.DirectNumber -> {
+                if (ContactMatcher.isEmergencyNumber(target.number)) {
+                    return CommandOutcome.Reply(DirectCallPlanner.emergencyCallRefusedMessage(target.number))
+                }
+                val directMode = SettingsRepository(context).isDirectCallEnabled()
+                if (DirectCallPlanner.shouldDirectCall(directMode, uniqueRecipient = true)) {
+                    CommandOutcome.Reply(executeCall(PendingAction.Call("", target.number)))
+                } else {
+                    CommandOutcome.Confirm(
+                        "नंबर ${target.number} पर कॉल लगाना है? हाँ या Confirm कहें।",
+                        PendingAction.Call("", target.number)
+                    )
+                }
+            }
+            is ContactTarget.Unique -> {
+                if (ContactMatcher.isEmergencyNumber(target.number)) {
+                    return CommandOutcome.Reply(DirectCallPlanner.emergencyCallRefusedMessage(target.number))
+                }
+                val directMode = SettingsRepository(context).isDirectCallEnabled()
+                val canDirect = DirectCallPlanner.shouldDirectCall(
+                    directCallModeEnabled = directMode,
+                    uniqueRecipient = !target.fromMemory
+                )
+                if (canDirect) {
+                    CommandOutcome.Reply(executeCall(PendingAction.Call(target.displayName, target.number)))
+                } else {
+                    val prefix = if (directMode && target.fromMemory) {
+                        "(Memory से सेव नंबर — Direct Call नहीं, पुष्टि ज़रूरी) "
+                    } else {
+                        ""
+                    }
+                    CommandOutcome.Confirm(
+                        "${prefix}${target.displayName} (${target.number}) को कॉल लगाना है? हाँ या Confirm कहें।",
+                        PendingAction.Call(target.displayName, target.number)
+                    )
+                }
+            }
+            is ContactTarget.Ambiguous -> {
+                pendingChoice = ContactChoice("call", "", target.options)
+                val list = target.options.mapIndexed { index, item -> "${index + 1}. ${item.first} (${item.second})" }.joinToString("\n")
+                CommandOutcome.Reply(
+                    "'$name' के लिए कई contacts/नंबर मिले:\n$list\nकृपया नाम या नंबर बोलिए (जैसे 'पहला'), या 'रद्द' कहिए।"
+                )
+            }
+            is ContactTarget.MissingPermission -> {
+                val detail = if (target.permanentlyDenied) {
+                    "Contacts अनुमति permanently बंद है। Settings > Apps > DREAM AI > Permissions में Contacts allow करें, या नंबर बोलिए।"
+                } else {
+                    DirectCallPlanner.contactsPermissionRequiredMessage(name)
+                }
+                CommandOutcome.Reply(detail)
+            }
+            is ContactTarget.NotFound -> {
+                CommandOutcome.Reply(
+                    if (!target.hadPermission)
+                        DirectCallPlanner.contactsPermissionRequiredMessage(name)
+                    else
+                        "Contacts में '$name' नाम का कोई नंबर नहीं मिला। आप memory में '${name} का नंबर ...' याद रख सकते हैं या नंबर बोल सकते हैं।"
+                )
+            }
         }
-        if (recipients.size > 1) {
-            pendingChoice = ContactChoice("call", "", recipients)
-            val list = recipients.mapIndexed { index, item -> "${index + 1}. ${item.first} (${item.second})" }.joinToString("\n")
-            return CommandOutcome.Reply(
-                "'$name' नाम के कई contacts मिले:\n$list\nकृपया नाम या नंबर बोलिए (जैसे 'पहला'), या 'रद्द' कहिए।"
-            )
-        }
-        val recipient = recipients.first()
-        return CommandOutcome.Confirm(
-            "${recipient.first} (${recipient.second}) को कॉल लगाना है? हाँ या Confirm कहें।",
-            PendingAction.Call(recipient.first, recipient.second)
-        )
     }
 
     private suspend fun executeCall(action: PendingAction.Call): String {
+        if (ContactMatcher.isEmergencyNumber(action.number)) {
+            return DirectCallPlanner.emergencyCallRefusedMessage(action.number)
+        }
         val uri = Uri.parse("tel:${Uri.encode(action.number)}")
         // Direct ACTION_CALL only after confirmation AND with CALL_PHONE granted.
         if (hasPermission(Manifest.permission.CALL_PHONE)) {
