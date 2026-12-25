@@ -41,3 +41,5 @@ yarn-error.log*
 *.tmp
 *.swp
 *~
+# Avatar generator QA previews (not shipped in APK)
+tools/avatar_v2/previews/

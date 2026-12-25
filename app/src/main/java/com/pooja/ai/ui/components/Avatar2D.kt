@@ -8,11 +8,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -24,16 +28,20 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.pooja.ai.assistant.AssistantMode
 import com.pooja.ai.assistant.AvatarExpressions
 import com.pooja.ai.assistant.PoojaAssistantState
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.sin
 
 /** Inputs to the single centralized 2D avatar state controller (pure/testable). */
@@ -44,7 +52,12 @@ data class Avatar2DInput(
     val ttsAmplitude: Float = 0f,
     val serviceActive: Boolean = false,
     val recognitionActive: Boolean = false,
-    val isPaused: Boolean = false
+    val isPaused: Boolean = false,
+    val ttsText: String = "",
+    val ttsRangeStart: Int = 0,
+    val ttsRangeEnd: Int = 0,
+    val ttsAudioMode: String = "idle",
+    val ttsRate: Float = 1f
 )
 
 /** Fully derived visual parameters rendered by [Animated2DAvatar]. */
@@ -66,13 +79,24 @@ data class Avatar2DVisualState(
     val glow: Float,
     val browLift: Float,
     val smile: Float,
-    val statusLabel: String
+    val statusLabel: String,
+    // ---- Layered-avatar extensions (new ultra-premium 2D rig) ----
+    val sleeping: Boolean = false,
+    val breath: Float = 0f,
+    val browTilt: Float = 0f,
+    val gazeX: Float = 0f,
+    val gazeY: Float = 0f,
+    val eyeShape: String = "open",
+    val mouthViseme: String = "rest",
+    val mouthExpression: String = "mouth_neutral"
 )
 
 /**
- * Centralized state controller for the animated 2D female avatar.
- * All visuals (blink, breath, head tilt, expression, lip-sync, glow) derive
- * from real assistant/TTS state — never from random or fabricated speech flags.
+ * Centralized state controller for the animated layered 2D female avatar.
+ * All visuals (breathing, natural blink/double-blink, gaze, head tilt,
+ * expressions, brows, viseme/lip-sync, blush, glow) derive from real
+ * assistant/TTS state and a deterministic animation clock — never from
+ * random or fabricated speech flags.
  */
 object Avatar2DStateController {
 
@@ -82,9 +106,136 @@ object Avatar2DStateController {
         AvatarExpressions.PLAYFUL
     )
 
+    /** Extended expression aliases required by the layered 2D rig. Legacy AvatarExpressions.ALL stays 9 items. */
+    private val EXTENDED_MOODS = setOf(
+        "friendly", "listening", "thinking", "speaking", "laughing",
+        "surprised", "concerned", "sad", "caring"
+    )
+    val SUPPORTED_MOODS: Set<String> = AvatarExpressions.ALL + EXTENDED_MOODS
+
+    val SUPPORTED_EYE_SHAPES: Set<String> = setOf(
+        "open", "open_left", "open_right", "open_up", "open_down", "half", "closed", "smile", "wide"
+    )
+
+    val SUPPORTED_VISEMES: Set<String> = setOf("rest", "aa", "ee", "oo", "mm", "fv", "ss", "nn")
+
+    private const val BLINK_CYCLE_MS = 4800L
+
     fun sanitizeMood(raw: String?): String {
         val normalized = raw?.trim()?.lowercase() ?: return AvatarExpressions.NEUTRAL
-        return if (normalized in AvatarExpressions.ALL) normalized else AvatarExpressions.NEUTRAL
+        return if (normalized in SUPPORTED_MOODS) normalized else AvatarExpressions.NEUTRAL
+    }
+
+    /** Deterministic natural blink envelope: 0 = open, 1 = fully closed. */
+    fun blinkCoverage(clockMs: Long): Float {
+        val safe = clockMs.coerceAtLeast(0L)
+        val cycle = safe / BLINK_CYCLE_MS
+        val within = safe % BLINK_CYCLE_MS
+        // Vary blink timing per cycle so it never looks metronomic.
+        val offset = ((cycle * 37L + 23L) % 850L) + 150L
+        val first = blinkPulse(within - offset)
+        if (first > 0f) return first
+        // Occasional double blink every 4th cycle.
+        if (cycle % 4L == 2L) {
+            val second = blinkPulse(within - offset - 250L)
+            if (second > 0f) return second
+        }
+        return 0f
+    }
+
+    private fun blinkPulse(ms: Long): Float {
+        if (ms < 0L || ms > 165L) return 0f
+        return when {
+            ms < 62L -> (ms / 62f).coerceIn(0f, 1f)
+            ms < 90L -> 1f
+            else -> (1f - (ms - 90L) / 75f).coerceIn(0f, 1f)
+        }
+    }
+
+    /** Maps a real TTS character (Hindi or English) to a viseme shape. */
+    fun visemeForChar(rawChar: Char): String? {
+        val ch = rawChar.lowercaseChar()
+        if (ch.isWhitespace() || ch in ".,!?;:\"'“”‘’()[]{}—–-…।॥") return null
+        return when (ch) {
+            'अ', 'आ', 'ा', 'a' -> "aa"
+            'इ', 'ई', 'ि', 'ी', 'i', 'e', 'y' -> "ee"
+            'उ', 'ऊ', 'ु', 'ू', 'ए', 'ै', 'ओ', 'ो', 'औ', 'ौ', 'u', 'o' -> "oo"
+            'फ', 'f', 'v', 'w' -> "fv"
+            'म', 'प', 'ब', 'भ', 'm', 'p', 'b' -> "mm"
+            'स', 'श', 'ष', 'ज', 'झ', 'च', 'छ', 'z', 's', 'c', 'j', 'x' -> "ss"
+            'त', 'थ', 'द', 'ध', 'न', 'ट', 'ठ', 'ड', 'ढ', 'ण', 'ल', 'र', 'क', 'ख', 'ग', 'घ', 'ह', 'य',
+            't', 'd', 'n', 'l', 'r', 'k', 'g', 'h' -> "nn"
+            else -> null
+        }
+    }
+
+    private fun visemeFromTextRange(input: Avatar2DInput): String? {
+        val text = input.ttsText
+        if (text.isEmpty()) return null
+        val start = input.ttsRangeStart.coerceIn(0, text.length - 1)
+        val end = input.ttsRangeEnd.coerceIn(start + 1, text.length)
+        // Scan the reported word range for the strongest mouth shape.
+        for (i in start until end) {
+            val ch = text[i]
+            if (ch.isWhitespace()) continue
+            val mapped = visemeForChar(ch)
+            if (mapped != null) return mapped
+        }
+        return null
+    }
+
+    private fun fallbackViseme(amplitude: Float, clockMs: Long, rate: Float, rangeStart: Int): String {
+        val high = listOf("aa", "ee", "oo", "aa", "fv", "nn")
+        val mid = listOf("nn", "ee", "fv", "aa", "ss")
+        val low = listOf("mm", "ss", "nn")
+        val seq = when {
+            amplitude > 0.52f -> high
+            amplitude > 0.20f -> mid
+            else -> low
+        }
+        val interval = (118.0 / rate.coerceIn(0.5f, 2.0f)).coerceAtLeast(55.0)
+        val step = floor(clockMs / interval).toLong() + (rangeStart / 2).toLong()
+        val idx = ((step % seq.size) + seq.size) % seq.size
+        return seq[idx.toInt()]
+    }
+
+    fun mouthExpressionForMood(mood: String): String = when (mood) {
+        "laugh", "laughing" -> "mouth_laugh"
+        "surprised" -> "mouth_surprised"
+        "concerned" -> "mouth_concerned"
+        "sad" -> "mouth_sad"
+        "caring" -> "mouth_caring"
+        "romantic", AvatarExpressions.SHY -> "mouth_romantic"
+        "happy", "friendly", AvatarExpressions.PLAYFUL, "listening" -> "mouth_smile"
+        AvatarExpressions.EMPATHETIC -> "mouth_caring"
+        AvatarExpressions.ATTENTIVE -> "mouth_smile"
+        else -> "mouth_neutral"
+    }
+
+    private fun gazeLayerFor(mood: String, listening: Boolean, thinking: Boolean, clockMs: Long): String {
+        if (thinking) {
+            val phase = ((clockMs / 1500L) + ((clockMs / 6000L) * 2L)) % 3L
+            return when (phase) {
+                0L -> "open_up"
+                1L -> "open_right"
+                else -> "open_left"
+            }
+        }
+        if (listening) return "open" // attentive eye contact toward the user
+        return when (mood) {
+            AvatarExpressions.SHY, "sad" -> "open_down"
+            "concerned" -> "open"
+            else -> {
+                // Subtle idle saccade once per cycle, never constant eye darting.
+                val cycle = clockMs / 4300L
+                val within = clockMs % 4300L
+                if (within in 2350L..2980L) {
+                    if (cycle % 2L == 0L) "open_right" else "open_left"
+                } else {
+                    "open"
+                }
+            }
+        }
     }
 
     fun derive(
@@ -97,12 +248,12 @@ object Avatar2DStateController {
         val clampedIntensity = intensity.coerceIn(0.4f, 1.6f)
         val t = clockMs / 1000.0
 
-        val listening = !input.isPaused && input.mode == AssistantMode.LISTENING && input.recognitionActive
-        val thinking = input.mode == AssistantMode.UNDERSTANDING || input.mode == AssistantMode.THINKING
-        val error = input.mode == AssistantMode.ERROR
-        val speaking = input.ttsActive && input.mode == AssistantMode.SPEAKING ||
-            (input.ttsActive && !input.isPaused)
         val paused = input.isPaused
+        val sleeping = paused
+        val listening = !paused && input.mode == AssistantMode.LISTENING && input.recognitionActive
+        val thinking = !paused && (input.mode == AssistantMode.UNDERSTANDING || input.mode == AssistantMode.THINKING)
+        val error = input.mode == AssistantMode.ERROR
+        val speaking = !paused && input.ttsActive
 
         val baseMood = sanitizeMood(input.expression)
         val mood = when {
@@ -112,78 +263,131 @@ object Avatar2DStateController {
             else -> baseMood
         }
 
-        val blinkCycleMs = 4200L
-        val blinkPhase = (clockMs % blinkCycleMs) / blinkCycleMs.toDouble()
-        val blinking = blinkPhase > 0.955
-        val eyeOpen = when {
-            paused || error -> 0.72f
-            blinking -> 0.08f
-            listening -> 0.96f
-            mood == AvatarExpressions.SHY || mood == AvatarExpressions.ROMANTIC -> 0.86f
-            else -> 0.92f
-        }
+        // Natural blink / double-blink envelope, deterministic and bounded.
+        val blink = if (sleeping) 1f else blinkCoverage(clockMs)
 
         val amplitude = input.ttsAmplitude.coerceIn(0f, 1f)
-        val speechCarrier = if (voiceSync) {
-            amplitude
-        } else {
-            if (speaking) 0.22f + 0.22f * abs(sin(t * 7.0)).toFloat() else 0f
+        val rate = input.ttsRate.coerceIn(0.5f, 2.0f)
+        val pcmMode = input.ttsAudioMode != "tts-text-fallback"
+        val carrierFallback = speaking && voiceSync && !pcmMode
+        val carrierSynthetic = speaking && (!voiceSync || carrierFallback)
+        val speechCarrier = when {
+            !speaking -> 0f
+            voiceSync && pcmMode -> amplitude
+            else -> 0.22f + 0.22f * abs(sin(t * 7.0 * rate)).toFloat()
         }
-        val syllable = if (speaking) 0.75f + 0.25f * abs(sin(t * 11.5 + 0.6)).toFloat() else 0f
-        // Lip-sync is driven purely by real TTS amplitude when voiceSync is on:
-        // silent playback keeps the mouth closed; loud syllables open wider.
+        val syllable = if (speaking) 0.76f + 0.24f * abs(sin(t * 11.5 * rate + 0.6)).toFloat() else 0f
+        // Lip-sync is driven by real PCM RMS amplitude when available. Only when
+        // the TTS engine has no PCM path (or user disabled voice sync) does it use
+        // a speech-gated syllable carrier while real TTS playback is active.
         val mouthOpen = if (speaking) {
-            (speechCarrier * 0.95f * syllable).coerceIn(0f, 1f)
-        } else {
-            0f
+            (speechCarrier * 1.05f * syllable).coerceIn(0f, 1f)
+        } else 0f
+
+        val visemeAmplitude = when {
+            !speaking -> 0f
+            voiceSync && pcmMode -> amplitude
+            carrierSynthetic -> (0.22f + 0.24f * abs(sin(t * 8.5 * rate + 0.4)).toFloat()) * syllable
+            else -> 0f
+        }
+        val mouthViseme = when {
+            !speaking || visemeAmplitude < 0.035f -> "rest"
+            else -> visemeFromTextRange(input)
+                ?: fallbackViseme(visemeAmplitude, clockMs, rate, input.ttsRangeStart)
         }
 
+        val mouthExpression = mouthExpressionForMood(mood)
+
         val smile = when (mood) {
-            AvatarExpressions.HAPPY, AvatarExpressions.LAUGH, AvatarExpressions.PLAYFUL -> 0.92f
+            AvatarExpressions.HAPPY, AvatarExpressions.LAUGH, AvatarExpressions.PLAYFUL, "laughing" -> 0.92f
+            "friendly" -> 0.82f
             AvatarExpressions.ROMANTIC, AvatarExpressions.SHY -> 0.72f
-            AvatarExpressions.EMPATHETIC -> 0.48f
-            AvatarExpressions.ATTENTIVE -> 0.42f
+            "caring" -> 0.66f
+            AvatarExpressions.EMPATHETIC -> 0.52f
+            "concerned", "sad" -> 0.20f
+            "surprised" -> 0.24f
+            AvatarExpressions.ATTENTIVE, "listening" -> 0.42f
             AvatarExpressions.SERIOUS -> 0.14f
             else -> 0.36f
         }
         val browLift = when {
-            thinking -> 0.7f
+            "surprised" == mood -> 0.95f
+            thinking -> 0.70f
             listening -> 0.55f
-            mood == AvatarExpressions.HAPPY || mood == AvatarExpressions.LAUGH -> 0.5f
+            mood == AvatarExpressions.HAPPY || mood == AvatarExpressions.LAUGH || mood == "laughing" || mood == "friendly" -> 0.50f
+            mood == "sad" || mood == "concerned" || mood == AvatarExpressions.EMPATHETIC || mood == "caring" -> 0.38f
             error -> -0.35f
-            mood == AvatarExpressions.SERIOUS -> -0.2f
+            mood == AvatarExpressions.SERIOUS -> -0.20f
             else -> 0.18f
         } + if (speaking) 0.14f * amplitude else 0f
+
+        // Positive = worried/concerned (inner corners up); negative = serious (inner corners down).
+        val browTilt = when {
+            error || mood == AvatarExpressions.SERIOUS -> -5.5f
+            mood == "sad" -> 7.0f
+            mood == "concerned" || mood == AvatarExpressions.EMPATHETIC || mood == "caring" -> 5.0f
+            mood == AvatarExpressions.SHY || mood == AvatarExpressions.ROMANTIC -> 1.8f
+            mood == "surprised" -> 0f
+            else -> 0f
+        }
 
         val breath = sin(t * 1.7).toFloat()
         val sway = sin(t * 0.85).toFloat()
         val headNod = if (speaking) sin(t * 5.2).toFloat() * 0.18f * amplitude else 0f
         val tiltDirection = when {
+            sleeping -> 0f
             mood == AvatarExpressions.SHY || mood == AvatarExpressions.ROMANTIC -> -1f
             listening -> 1f
+            mood == "sad" -> -0.8f
+            thinking -> -0.5f
+            mood == "caring" -> 0.7f
             else -> 0f
         }
-        val headTilt = (sway * 2.4f + headNod * 3.2f + tiltDirection * 2.8f + if (thinking) -3.5f else 0f) * clampedIntensity
-        val headBob = (breath * 2.6f + headNod * 3.6f) * clampedIntensity
-        val bodySway = (sway * 2.0f) * clampedIntensity
-        val hairSway = (sin(t * 1.25 + 0.4).toFloat() * 3.6f + sway * 1.4f) * clampedIntensity
+        val activeScale = if (sleeping) 0.35f else 1f
+        val headTilt = (sway * 2.4f * activeScale + headNod * 3.2f + tiltDirection * 2.8f +
+            if (thinking) -3.2f else 0f) * clampedIntensity
+        val headBob = (breath * 2.6f * activeScale + headNod * 3.6f) * clampedIntensity
+        val bodySway = (sway * 2.0f * activeScale) * clampedIntensity
+        val hairSway = (sin(t * 1.25 + 0.4).toFloat() * 3.6f * activeScale + sway * 1.4f * activeScale) * clampedIntensity
 
         val blush = when (mood) {
             AvatarExpressions.ROMANTIC -> 0.75f
             AvatarExpressions.SHY -> 0.68f
-            AvatarExpressions.HAPPY, AvatarExpressions.LAUGH, AvatarExpressions.PLAYFUL -> 0.44f
+            AvatarExpressions.HAPPY, AvatarExpressions.LAUGH, AvatarExpressions.PLAYFUL, "laughing" -> 0.44f
+            "friendly", "caring" -> 0.36f
             AvatarExpressions.EMPATHETIC -> 0.30f
             else -> if (speaking) 0.16f else 0.10f
         }
         val glow = when {
             !backgroundFx -> 0.25f
             error -> 0.32f
+            sleeping -> 0.20f
             speaking -> 0.62f + 0.34f * amplitude
             listening -> 0.56f + 0.10f * abs(sin(t * 2.4)).toFloat()
             thinking -> 0.52f + 0.12f * abs(sin(t * 4.0)).toFloat()
             paused || input.mode == AssistantMode.OFF -> 0.28f
             else -> 0.42f
         }.coerceIn(0f, 1f)
+
+        val baseOpen = when {
+            mood == AvatarExpressions.SHY || mood == AvatarExpressions.ROMANTIC -> 0.86f
+            else -> 0.92f
+        }
+        val eyeOpen = if (sleeping) 0f else (baseOpen * (1f - blink)).coerceIn(0f, 1f)
+
+        val baseEyeShape = when (mood) {
+            "laugh", "laughing" -> "smile"
+            "surprised" -> "wide"
+            else -> "open"
+        }
+        val eyeShape = when {
+            sleeping -> "closed"
+            baseEyeShape == "smile" -> "smile"
+            blink >= 0.70f -> "closed"
+            blink >= 0.14f -> "half"
+            baseEyeShape != "open" -> baseEyeShape
+            else -> gazeLayerFor(mood, listening, thinking, clockMs)
+        }
 
         val statusLabel = when {
             paused -> "Paused"
@@ -213,7 +417,24 @@ object Avatar2DStateController {
             glow = glow,
             browLift = browLift.coerceIn(-0.6f, 1.0f),
             smile = smile,
-            statusLabel = statusLabel
+            statusLabel = statusLabel,
+            sleeping = sleeping,
+            breath = breath * activeScale,
+            browTilt = browTilt.coerceIn(-8f, 8f),
+            gazeX = when (eyeShape) {
+                "open_left" -> -1f
+                "open_right" -> 1f
+                "open_down" -> -0.2f
+                else -> 0f
+            },
+            gazeY = when (eyeShape) {
+                "open_up" -> -1f
+                "open_down" -> 1f
+                else -> 0f
+            },
+            eyeShape = eyeShape,
+            mouthViseme = mouthViseme,
+            mouthExpression = mouthExpression
         )
     }
 
@@ -222,9 +443,13 @@ object Avatar2DStateController {
 }
 
 /**
- * Animated 2D female avatar rendered purely in Compose Canvas.
- * Uses one centralized [Avatar2DStateController] snapshot and draws in a
- * normalized unit space so it scales crisply on every screen size.
+ * Active ultra-premium layered 2D female avatar.
+ *
+ * Uses one centralized [Avatar2DStateController] target snapshot and a single
+ * [withFrameNanos] animation loop (pause/resume aware) to draw independent
+ * illustration layers (hair, body, outfit, dupatta, head, eyes, brows, mouth,
+ * earrings) from `assets/avatar2d/`. If layers cannot be loaded, it falls back
+ * gracefully to the built-in vector renderer so the avatar never disappears.
  */
 @Composable
 fun Animated2DAvatar(
@@ -234,53 +459,100 @@ fun Animated2DAvatar(
     backgroundFx: Boolean = true,
     onClick: (() -> Unit)? = null
 ) {
-    var clockMs by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var resumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val layerLoad by rememberAvatarLayerSet()
+    val animator = remember { AvatarFrameAnimator() }
+    var frame by remember { mutableStateOf<AvatarRenderFrame?>(null) }
+
+    val intensityState = rememberUpdatedState(intensity)
+    val voiceSyncState = rememberUpdatedState(voiceSync)
+    val backgroundFxState = rememberUpdatedState(backgroundFx)
+    val resumedState = rememberUpdatedState(resumed)
+
     LaunchedEffect(Unit) {
-        while (true) {
-            clockMs = SystemClock.uptimeMillis()
-            delay(33L)
+        var animClockMs = 0L
+        var lastRenderNanos = 0L
+        while (isActive) {
+            withFrameNanos { frameNanos ->
+                if (!resumedState.value) {
+                    lastRenderNanos = 0L
+                    return@withFrameNanos
+                }
+                val previous = lastRenderNanos
+                if (previous != 0L && frameNanos - previous < 14_000_000L) {
+                    return@withFrameNanos
+                }
+                lastRenderNanos = frameNanos
+                val dtMs = if (previous == 0L) 16f else ((frameNanos - previous) / 1_000_000f).coerceIn(4f, 60f)
+                animClockMs += dtMs.toLong()
+
+                val assistant = PoojaAssistantState
+                val visual = Avatar2DStateController.derive(
+                    input = Avatar2DInput(
+                        mode = assistant.mode,
+                        expression = assistant.expression,
+                        ttsActive = assistant.ttsActive,
+                        ttsAmplitude = assistant.ttsAmplitude,
+                        serviceActive = assistant.serviceActive,
+                        recognitionActive = assistant.recognitionActive,
+                        isPaused = assistant.isPaused,
+                        ttsText = assistant.ttsText,
+                        ttsRangeStart = assistant.ttsRangeStart,
+                        ttsRangeEnd = assistant.ttsRangeEnd,
+                        ttsAudioMode = assistant.ttsAudioMode,
+                        ttsRate = assistant.ttsRate
+                    ),
+                    intensity = intensityState.value,
+                    voiceSync = voiceSyncState.value,
+                    backgroundFx = backgroundFxState.value,
+                    clockMs = animClockMs
+                )
+                frame = animator.update(visual, dtMs)
+            }
         }
     }
-    val assistant = PoojaAssistantState
-    val visual = remember(
-        assistant.mode,
-        assistant.expression,
-        assistant.ttsActive,
-        assistant.ttsAmplitude,
-        assistant.ttsAmplitudeSeq,
-        assistant.serviceActive,
-        assistant.recognitionActive,
-        assistant.isPaused,
-        intensity,
-        voiceSync,
-        backgroundFx,
-        clockMs
-    ) {
-        Avatar2DStateController.derive(
-            input = Avatar2DInput(
-                mode = assistant.mode,
-                expression = assistant.expression,
-                ttsActive = assistant.ttsActive,
-                ttsAmplitude = assistant.ttsAmplitude,
-                serviceActive = assistant.serviceActive,
-                recognitionActive = assistant.recognitionActive,
-                isPaused = assistant.isPaused
-            ),
-            intensity = intensity,
-            voiceSync = voiceSync,
-            backgroundFx = backgroundFx,
-            clockMs = clockMs
-        )
-    }
-    val description = "DREAM AI 2D avatar — ${visual.mood}, ${visual.statusLabel}"
+
+    val assistantNow = PoojaAssistantState
+    val description = "DREAM AI 2D avatar — ${assistantNow.expression}, ${assistantNow.mode.name.lowercase()}"
     val baseModifier = modifier.semantics { contentDescription = description }
     val clickModifier = if (onClick != null) {
         baseModifier.clickable { onClick() }
     } else {
         baseModifier
     }
-    Canvas(modifier = clickModifier) {
-        drawAvatar2D(visual)
+    val load = layerLoad
+    Box(modifier = clickModifier) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val current = frame
+            val layers = load.layers
+            if (current != null && layers != null) {
+                drawLayeredAvatar(current, layers)
+            } else if (current != null && load.error != null) {
+                // Graceful fallback: built-in vector avatar if assets fail to load.
+                drawAvatar2D(current.visual)
+            } else if (current != null) {
+                // Tiny loading halo while PNG parts decode (usually < 100 ms).
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0x333F8CFF), Color.Transparent),
+                        center = Offset(size.width / 2f, size.height * 0.45f),
+                        radius = minOf(size.width, size.height) * 0.42f
+                    ),
+                    radius = minOf(size.width, size.height) * 0.42f,
+                    center = Offset(size.width / 2f, size.height * 0.45f)
+                )
+            }
+        }
     }
 }
 

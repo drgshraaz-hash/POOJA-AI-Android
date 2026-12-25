@@ -1,8 +1,8 @@
 # DREAM AI — Android Voice & Chat Assistant
 
-DREAM AI is an offline-first Android voice assistant and AI chat app built with Kotlin, Jetpack Compose, Room, a foreground speech service, and a bundled Three.js 3D avatar rendered in a local WebView. The visible app brand is DREAM AI; internal package IDs (`com.pooja.ai`), database identifiers and the bundled `pooja_avatar.glb` asset path are kept unchanged for upgrade compatibility.
+DREAM AI is an offline-first Android voice assistant and AI chat app built with Kotlin, Jetpack Compose, Room, a foreground speech service, and an on-device layered 2D illustrated avatar rendered directly in Compose Canvas (the previous Three.js/WebGL 3D avatar remains bundled behind a default-OFF experimental rollback toggle). The visible app brand is DREAM AI; internal package IDs (`com.pooja.ai`), database identifiers and the bundled `pooja_avatar.glb` asset path are kept unchanged for upgrade compatibility.
 
-Current app version: **5.2.0 (DREAM AI rebrand, attachment pipeline fix & Phase 3 voice fixes)**
+Current app version: **5.3.0 (layered 2D avatar redesign)**
 
 - Repository: <https://github.com/drgshraaz-hash/POOJA-AI-Android>
 - Releases / APK downloads: <https://github.com/drgshraaz-hash/POOJA-AI-Android/releases>
@@ -16,7 +16,14 @@ Current app version: **5.2.0 (DREAM AI rebrand, attachment pipeline fix & Phase 
 - Hands-free wake words ("Hey DREAM" / "सुनो ड्रीम"; legacy wake aliases remain recognized for upgrade compatibility), continuous conversation, barge-in, and a microphone foreground service. Idle status shows "Hello Durgesh"; "Hey Durgesh" appears only while microphone recognition is actually listening.
 - Natural Hindi / Hinglish female TTS using the phone's installed Android `TextToSpeech` engine, with a real installed-voice selector in Settings and Voice Test.
 
-### 3D avatar (Phase 3)
+### Active avatar: layered 2D female (v5.3.0)
+- On-device Compose Canvas layered illustration (`Animated2DAvatar` + `Avatar2DStateController`) with independent PNG layers for back hair, body, outfit, dupatta, head, eyes (open/gaze/blink/smile/wide), brows, 17 mouth shapes, front hair and earrings. No WebView, WebGL, network or licensed SDK required.
+- Centralized assistant-state integration: IDLE, LISTENING, THINKING, SPEAKING, HAPPY and ERROR derive from the existing `PoojaAssistantState`; paused maps to SLEEPING. Expressions include neutral, happy, friendly, listening, thinking, speaking, laughing, surprised, concerned, sad, caring and romantic.
+- Natural deterministic blink engine (varied interval, occasional double-blink), mode-driven gaze/thinking eye motion, breathing, head/body/dupatta/hair motion and graceful fallback to the built-in vector avatar if layer assets fail.
+- Lip-sync uses the real TTS playback flag + synthesized PCM RMS amplitude; when a word range is reported it selects a Devanagari/Latin viseme, otherwise amplitude-driven viseme fallback is used; silence closes the mouth.
+- Honest boundary: this is an in-house generated layered 2D illustration, not a commercially licensed Live2D Cubism rig. See `docs/DREAM_AI_AVATAR_QUALITY_REPORT.md`.
+
+### Legacy 3D avatar (Phase 3, experimental rollback, default OFF)
 - Offline bundled female GLB avatar with verified skeleton, facial morph targets, and viseme targets; no network is used by the avatar WebView.
 - Expressive 3D face and pose layer with nine expressions: `neutral`, `happy`, `shy`, `romantic`, `playful`, `laugh`, `serious`, `attentive`, `empathetic`.
 - Conversation-aware expression mapping (happy → smile, romantic → gentle / shy, funny → laugh, serious or listening → attentive, etc.).

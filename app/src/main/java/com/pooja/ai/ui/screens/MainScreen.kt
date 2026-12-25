@@ -615,11 +615,13 @@ private fun VoiceAssistantScreen(compact: Boolean, settingsViewModel: SettingsVi
             // Active avatar: centralized-state animated 2D female avatar.
             // Works offline with no WebView/WebGL dependency; lip-sync is driven
             // by real TTS amplitude/playback flags from PoojaAssistantState.
+            // Transparent, borderless full-bleed stage for the layered 2D avatar.
+            // No rounded rectangle clip/backdrop is applied so the character
+            // composites directly over the DREAM AI theme.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (compact) 270.dp else 320.dp)
-                    .clip(RoundedCornerShape(28.dp))
+                    .height(if (compact) 300.dp else 340.dp)
             ) {
                 Animated2DAvatar(
                     modifier = Modifier.fillMaxSize(),

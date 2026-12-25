@@ -2,7 +2,7 @@ package com.pooja.ai.ui.components
 
 /** Which avatar renderer is active in the shipped app. */
 enum class AvatarRendererKind(val label: String) {
-    ANIMATED_2D("Animated 2D Female (Compose Canvas)"),
+    ANIMATED_2D("Animated 2D Female (layered illustration, Compose Canvas)"),
     LEGACY_3D("Legacy 3D WebGL/GLB (experimental rollback)"),
     LIVE2D_CUBISM("Live2D Cubism (external SDK/model required)")
 }
@@ -18,9 +18,11 @@ data class Live2DBoundaryStatus(
 /**
  * Explicit runtime/asset boundary for avatar renderers.
  *
- * The shipped active avatar is the in-house animated 2D Compose Canvas renderer
- * ([Animated2DAvatar]) controlled by [Avatar2DStateController]. It needs no
- * external SDK, network, WebView or licensed assets.
+ * The shipped active avatar is the in-house illustrated layered 2D renderer
+ * ([Animated2DAvatar]) controlled by [Avatar2DStateController]. It draws
+ * generated PNG body parts from `assets/avatar2d` with independent per-part
+ * transforms and falls back to the built-in vector renderer if loading fails.
+ * It needs no external SDK, network, WebView or licensed assets.
  *
  * Live2D Cubism integration is intentionally gated behind this boundary because
  * the Cubism SDK Core and any Live2D model are separately licensed and are not

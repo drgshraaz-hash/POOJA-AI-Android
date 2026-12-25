@@ -525,7 +525,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
-                        text = "Active Avatar: Animated 2D Female (Compose Canvas) — कोई WebView/WebGL ज़रूरी नहीं, हल्का और तेज़।",
+                        text = "Active Avatar: Layered 2D Female (in-house illustrated layers, Compose Canvas) — कोई WebView/WebGL ज़रूरी नहीं, हल्का और तेज़।",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 11.sp
                     )
@@ -1231,9 +1231,9 @@ fun SettingsScreen(
                                 try {
                                     context.packageManager
                                         .getPackageInfo(context.packageName, 0)
-                                        .versionName ?: "5.2.0"
+                                        .versionName ?: "5.3.0"
                                 } catch (e: Exception) {
-                                    "5.2.0"
+                                    "5.3.0"
                                 }
                             }
                             Text(
