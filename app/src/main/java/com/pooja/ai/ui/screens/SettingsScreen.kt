@@ -551,7 +551,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "3D अवतार ऐप में ऑफलाइन सेव है (कोई इंटरनेट नहीं)। Lip-sync असली TTS playback events पर चलता है; अगर 3D रेंडरिंग उपलब्ध न हो तो ऐप अपने-आप 2D दृश्य पर चला जाता है।",
+                        text = "3D अवतार ऐप में ऑफलाइन सेव है (कोई इंटरनेट नहीं)। Lip-sync असली TTS आवाज़ की PCM amplitude और playback events पर चलता है; अगर 3D रेंडरिंग उपलब्ध न हो तो ऐप अपने-आप 2D दृश्य पर चला जाता है।",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 10.sp,
                         lineHeight = 14.sp
@@ -569,7 +569,7 @@ fun SettingsScreen(
 
                     ToggleRow(
                         title = "Wake Word",
-                        subtitle = "\"Hey DREAM\" / \"सुनो ड्रीम\" बोलने पर अपने-आप सुनना शुरू करें (पुराने \"Hey POOJA\" / \"सुनो पूजा\" भी चलेंगे)",
+                        subtitle = "\"Hey DREAM\" / \"सुनो ड्रीम\" बोलने पर अपने-आप सुनना शुरू करें (पुराने wake phrases upgrade compatibility के लिए चालू रहेंगे)",
                         checked = settingsViewModel.wakeWordEnabled,
                         onCheckedChange = { settingsViewModel.updateWakeWordEnabled(it) }
                     )

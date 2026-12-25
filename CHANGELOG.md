@@ -18,6 +18,7 @@ All notable changes to DREAM AI Android are documented here.
 - Gemini request payload includes `inlineData` parts for every attachment plus the user text prompt; `AiPayloadBuilder` and attachment rules are covered by JVM unit tests.
 - Real PCM-amplitude lip-sync (`WavPcm.kt`, `PoojaVoiceManager.kt`, `lipsync.js`, `main.js`): replies are synthesized to a WAV file via `TextToSpeech.synthesizeToFile`, decoded on-device (PCM 8/16/24/32-bit, float32, extensible format, stereo downmix), measured as normalized RMS windows from the actual samples, and played through `AudioTrack`. The measured amplitude is streamed to the avatar as `amplitude`/`amplitudeSeq`/`audioMode` and deterministically maps to the mouth-opening envelope while the scheduled viseme shape keeps the lip shapes. If synthesis or playback fails, the manager honestly falls back to normal `TextToSpeech.speak()` and reports `tts-text-fallback`; the avatar never fabricates amplitude. Background playback threads are token-guarded so stop/shutdown cannot emit stale callbacks.
 - Launcher icon updated to DREAM AI branding (deep night gradient with stylized D and dream sparkles) while keeping the adaptive-icon mipmap contract; CI release artifact renamed to `DREAM-AI.apk`.
+- Final branding cleanup: removed the old brand name from the Settings wake-word helper text and CI release notes, corrected README release/APK documentation to `DREAM-AI.apk`, and updated the Settings avatar note to describe PCM-amplitude lip-sync.
 
 ## [5.1.0] — 2026-12-24 — Phase 3: Adaptive 3D Avatar & Voice Upgrade
 

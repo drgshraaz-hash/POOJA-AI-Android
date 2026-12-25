@@ -13,7 +13,7 @@ Current app version: **5.2.0 (DREAM AI rebrand, attachment pipeline fix & Phase 
 - Google Gemini, DeepSeek, and a custom OpenAI-compatible provider, with Auto Mode fallback routing or an explicitly selected provider.
 - Streaming replies with Stop / Regenerate, Markdown and code-block rendering, conversation search / rename / delete, message edit / copy, and shared voice + text history.
 - Image and PDF input with Gemini (multi-select gallery / camera capture, image preview / replace / remove, safe on-device resize + EXIF orientation + JPEG re-encode, 8 MB PDF limit, upload progress / honest errors, retry-safe restoration on failure), real web-search context, memory, and a local document scanner (Camera / Gallery import, crop, grayscale / B&W filters, multi-page PDF export).
-- Hands-free wake words ("Hey DREAM" / "सुनो ड्रीम"; legacy "Hey POOJA" / "सुनो पूजा" remain supported), continuous conversation, barge-in, and a microphone foreground service. Idle status shows "Hello Durgesh"; "Hey Durgesh" appears only while microphone recognition is actually listening.
+- Hands-free wake words ("Hey DREAM" / "सुनो ड्रीम"; legacy wake aliases remain recognized for upgrade compatibility), continuous conversation, barge-in, and a microphone foreground service. Idle status shows "Hello Durgesh"; "Hey Durgesh" appears only while microphone recognition is actually listening.
 - Natural Hindi / Hinglish female TTS using the phone's installed Android `TextToSpeech` engine, with a real installed-voice selector in Settings and Voice Test.
 
 ### 3D avatar (Phase 3)
@@ -101,13 +101,13 @@ bun run test
 
 ### Release APK
 
-The repository does not contain a release keystore or signing configuration, so local `assembleRelease` is unsigned and not attached to releases. The published releases and CI workflow distribute the debug-signed APK named `POOJA-AI.apk` (existing release asset name kept for update compatibility).
+The repository does not contain a release keystore or signing configuration, so local `assembleRelease` is unsigned and not attached to releases. The published releases and CI workflow distribute the debug-signed APK named `DREAM-AI.apk`.
 
 To create a signed release build locally, configure your own keystore outside version control (for example with `signingConfigs` reading a private `keystore.properties` ignored by Git, plus `*.jks` / `*.keystore` ignored) and run `./gradlew assembleRelease`. Never commit keys, passwords, or `keystore.properties`.
 
 ### CI and releases
 
-The workflow at `.github/workflows/android.yml` runs on pushes to `main` / `master`, on `v*` tags, on pull requests, and manually. Pushing a tag such as `v5.1.0` runs the avatar tests, JVM unit tests, debug APK build, uploads the APK as a workflow artifact, and publishes a GitHub Release with `POOJA-AI.apk` attached.
+The workflow at `.github/workflows/android.yml` runs on pushes to `main` / `master`, on `v*` tags, on pull requests, and manually. Pushing a tag such as `v5.2.0-dream-ai` runs the avatar tests, JVM unit tests, debug APK build, uploads the APK as a workflow artifact, and publishes a GitHub Release with `DREAM-AI.apk` attached.
 
 ### Termux / ARM device note
 

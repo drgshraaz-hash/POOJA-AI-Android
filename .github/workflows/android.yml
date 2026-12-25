@@ -67,7 +67,7 @@ jobs:
         body: |
           DREAM AI Android APK (${{ github.ref_name }})
 
-          - Hands-free voice assistant with "Hey DREAM" / "सुनो ड्रीम" wake words (legacy POOJA wake words still work), foreground microphone service, continuous conversation and barge-in
+          - Hands-free voice assistant with "Hey DREAM" / "सुनो ड्रीम" wake words (legacy wake aliases remain recognized for upgrade compatibility), foreground microphone service, continuous conversation and barge-in
           - Offline 3D female avatar with realistic blink, gaze, breathing, expressions and real PCM-amplitude lip-sync
           - Adaptive romantic / playful / professional personality with the DREAM AI female Hindi/Hinglish TTS voice
           - Gemini, DeepSeek and Custom API routing with Auto Mode, streaming, image/PDF attachments and real web-search context
