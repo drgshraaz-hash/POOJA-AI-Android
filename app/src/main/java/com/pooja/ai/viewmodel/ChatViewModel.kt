@@ -640,6 +640,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         activeGeneration++
         val oldJob = generateJob
         generateJob = null
+        // Abort llama.cpp generation on its native thread before cancelling the job.
+        try { localAiManager.cancel() } catch (ignored: Exception) {}
         oldJob?.cancel()
         _state.update { it.copy(isGenerating = false, streamingText = null, statusText = "") }
         val conversationId = activeConversationId
@@ -934,6 +936,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             totalChars += clipped.length
         }
         return turns.reversed()
+    }
+
+
+    override fun onCleared() {
+        try { localAiManager.cancel() } catch (ignored: Exception) {}
+        try { localAiManager.close() } catch (ignored: Exception) {}
+        super.onCleared()
     }
 
 }

@@ -2,6 +2,29 @@
 
 All notable changes to DREAM AI Android are documented here.
 
+## [5.4.0] — 2026-12-26 — Real Offline AI Brain (llama.cpp On-Device Inference)
+
+### Added
+- Real llama.cpp native engine for Android arm64-v8a: `app/src/main/jniLibs/arm64-v8a/libdream_llama.so` (7,305,504 bytes) built from llama.cpp commit `525dba5653262812d0a607e9ef1d81a9c74a2fee` with `-fPIC`, `GGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16`, plus `libc++_shared.so` and a reproducible Termux clang/CMake build script `scripts/build-llama-android.sh`.
+- Real JNI bridge `app/src/main/cpp/llama_jni.cpp`: one-shot model load (`nativeCreate`), background real generation with streaming `LocalTokenCallback` (`nativeGenerate`), UTF-8-safe Hindi/emoji token assembly, penalty/top-k/top-p/temperature sampling or greedy at 0 temperature, prompt truncation, context reset, native cancel via abort callback (`nativeCancel`), explicit free (`nativeFree`) and C test entry points.
+- `LocalAiManager` multi-model registry in app-private storage: list installed GGUFs with display name/size/SHA/status, switch active model, delete individual models, import from Android storage (SAF), cancellable URL download with progress and SHA-256 verification, GGUF magic/size/RAM/storage validation, curated manual presets (Qwen 2.5 1.5B Instruct Q4_K_M, Qwen 3 1.7B Q4_K_M, Qwen 2.5 0.5B Instruct Q4_K_M) with pinned URLs and SHA-256 hashes. No auto-download and no model bundled in the APK.
+- Local temperature (0–1.5) and context length (1024/2048/4096) settings persisted in `AppSettings`/`SettingsRepository` and wired through `SmartAiRouter` into llama.cpp.
+- Pure `SmartRoutingPolicy` (`AiRouteMode.LOCAL_ONLY/CLOUD_ONLY/AUTO`) documenting and enforcing LOCAL-only, explicit CLOUD provider, AUTO local-first + cloud fallback, and the Local AI Only privacy lock; `SmartAiRouter` returns configured local model display name and falls back only before any local token is streamed.
+- Settings → DREAM Personal AI card now shows installed model list with Active/Use/Delete controls, curated manual recommended models, temperature slider, context-length selector and real engine status; stale "native engine not bundled / no local LLM" text replaced.
+- `OfflineBrainTest` JVM tests for routing policy/privacy lock, curated model validation and no-auto-download, request temperature/context propagation, and persistent explicit memory/tests (save, dedupe, reload context, search).
+- `scripts/verify-local-inference.py` real-device verification harness.
+
+### Changed
+- `LlamaCppEngine` rewritten for streaming native inference and cancellation; `ChatViewModel.stopGeneration()` now explicitly aborts the native llama.cpp generation before cancelling the coroutine; `onCleared()` and `SettingsViewModel.onCleared()` release resources safely.
+- `PoojaAssistantService` cancels and closes the local engine on interrupt/destroy; offline/local routing reuses the real engine instead of `OfflineResponder` when a GGUF model is ready.
+- RAM preflight headroom aligned to model + 20% + 384 MB; model delete validates safe GGUF file names only.
+- App version bumped to **5.4.0 (versionCode 11)**.
+
+### Verified (actual environment execution)
+- Native real on-device verification on this Android 12 arm64 device (8 cores, 7.8 GB RAM) using the exact `libdream_llama.so` extracted from `app-debug.apk`: loaded native library; loaded downloaded Qwen2.5-1.5B-Instruct Q4_K_M and Qwen2.5-0.5B-Instruct Q4_K_M GGUFs (SHA-256 matched Hugging Face); generated real text (including Devanagari Hindi output); switched models and generated again; aborted in-flight generation via cancel. See `docs/OFFLINE_AI_BRAIN_REPORT.md`.
+- `./gradlew testDebugUnitTest assembleDebug --offline` → **BUILD SUCCESSFUL**; **129 JVM tests, 0 failures, 0 errors, 0 skipped**; debug APK `app/build/outputs/apk/debug/app-debug.apk`, 32,243,335 bytes, SHA-256 `d6993efc1e13574a2f6c480fc4782a22f623f71ccfd7ed619a99c7909fd7a8c0`, containing `lib/arm64-v8a/libdream_llama.so` and `lib/arm64-v8a/libc++_shared.so` byte-identical to `jniLibs`.
+- Not verified: Installing/launching the APK UI via adb (not attached in this environment), Compose Settings screens, SAF picker, microphone/TTS audio, runtime permission dialogs. No release keystore exists, so only a debug-signed APK is provided.
+
 ## [5.3.0] — 2026-12-26 — Layered 2D Avatar Redesign
 
 ### Changed

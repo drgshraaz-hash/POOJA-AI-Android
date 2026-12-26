@@ -22,15 +22,15 @@ data class LocalAiResourceCheck(
  * These are conservative guards, not performance guarantees: a GGUF file must
  * have the real `GGUF` magic, is capped at 8 GB, needs extra storage headroom
  * for temporary/cache writes and needs roughly model size + KV/context overhead
- * + 512 MB RAM headroom to avoid an OOM kill on phones.
+ * + 384 MB RAM headroom to avoid an OOM kill on phones.
  */
 object LocalAiPolicy {
 
     const val MIN_MODEL_BYTES = 1L * 1024L * 1024L // 1 MB minimum sanity guard
     const val MAX_MODEL_BYTES = 8L * 1024L * 1024L * 1024L // 8 GB hard cap
     const val STORAGE_HEADROOM_BYTES = 256L * 1024L * 1024L
-    const val RAM_HEADROOM_BYTES = 512L * 1024L * 1024L
-    const val RAM_OVERHEAD_PERCENT = 33L // ~1/3 extra for context/KV/compute buffers
+    const val RAM_HEADROOM_BYTES = 384L * 1024L * 1024L
+    const val RAM_OVERHEAD_PERCENT = 20L // extra for context/KV/compute buffers
 
     fun requiredRamBytes(modelBytes: Long): Long {
         if (modelBytes <= 0L) return RAM_HEADROOM_BYTES

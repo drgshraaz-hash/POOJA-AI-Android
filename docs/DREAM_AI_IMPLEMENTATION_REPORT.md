@@ -1,3 +1,5 @@
+> **Superseding note (v5.4.0, 2026-12-26):** The "no native library bundled / real local inference not operational" statements below describe the earlier 5.2.0 snapshot. As of v5.4.0, the real llama.cpp engine (`app/src/main/jniLibs/arm64-v8a/libdream_llama.so` + `libc++_shared.so`, built from `app/src/main/cpp/llama_jni.cpp`) is bundled and real on-device ARM64 generation was verified with downloaded Qwen2.5 GGUF models. See [`OFFLINE_AI_BRAIN_REPORT.md`](OFFLINE_AI_BRAIN_REPORT.md). GGUF models are still not bundled in the APK; users import/download them manually in Settings.
+
 # DREAM AI — Master Upgrade Implementation Report
 
 Date: 2026-12-25

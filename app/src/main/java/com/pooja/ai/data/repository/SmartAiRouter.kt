@@ -16,6 +16,35 @@ data class AiReply(
     val webSearchError: String? = null
 )
 
+/** Effective routing mode for a request after applying the Local AI Only privacy lock. */
+enum class AiRouteMode { LOCAL_ONLY, CLOUD_ONLY, AUTO }
+
+/**
+ * Pure routing policy shared by the runtime and unit tests.
+ * - LOCAL always stays on-device.
+ * - CLOUD uses only the selected configured cloud provider.
+ * - AUTO may try the on-device model first, then fall back to configured cloud
+ *   providers only when nothing was streamed yet.
+ * - Local AI Only (privacy lock) never allows cloud or web search.
+ */
+object SmartRoutingPolicy {
+    fun modeFor(provider: AiProvider, localAiOnly: Boolean): AiRouteMode = when {
+        localAiOnly -> AiRouteMode.LOCAL_ONLY
+        provider == AiProvider.LOCAL -> AiRouteMode.LOCAL_ONLY
+        provider == AiProvider.AUTO -> AiRouteMode.AUTO
+        else -> AiRouteMode.CLOUD_ONLY
+    }
+
+    fun allowsCloud(mode: AiRouteMode, localAiOnly: Boolean): Boolean =
+        !localAiOnly && mode != AiRouteMode.LOCAL_ONLY
+
+    fun shouldTryLocalFirst(mode: AiRouteMode, preferLocal: Boolean): Boolean =
+        mode == AiRouteMode.AUTO && preferLocal
+
+    fun canFallbackToCloud(mode: AiRouteMode, localAiOnly: Boolean, localEmitted: Boolean): Boolean =
+        mode == AiRouteMode.AUTO && !localAiOnly && !localEmitted
+}
+
 /**
  * Routes requests to the selected AI provider:
  *
@@ -128,9 +157,12 @@ class SmartAiRouter(
         val errors = mutableListOf<String>()
         var lastError: Throwable? = null
 
-        // Auto Mode prefers the installed on-device model when requested. A
-        // partial local stream is never retried on cloud (would duplicate text).
-        if (autoMode && settingsRepository.isPreferLocalAi() && attachments.isEmpty()) {
+        // Auto Mode tries the installed on-device model first when preferred.
+        // A partial local stream is never retried on cloud (would duplicate text).
+        val autoPolicyMode = SmartRoutingPolicy.modeFor(requestedMode, localOnly)
+        if (attachments.isEmpty() &&
+            SmartRoutingPolicy.shouldTryLocalFirst(autoPolicyMode, settingsRepository.isPreferLocalAi())
+        ) {
             val status = localAiManager?.status()
             if (status?.ready == true) {
                 var localEmitted = false
@@ -149,7 +181,7 @@ class SmartAiRouter(
                 localResult.fold(
                     onSuccess = { return Result.success(it) },
                     onFailure = { error ->
-                        if (localEmitted) {
+                        if (!SmartRoutingPolicy.canFallbackToCloud(autoPolicyMode, localOnly, localEmitted)) {
                             return Result.failure(error ?: Exception("Local AI जवाब बीच में रुक गया।"))
                         }
                         errors.add("DREAM Personal AI: ${error?.localizedMessage ?: "local inference विफल"}")
@@ -283,13 +315,17 @@ class SmartAiRouter(
             history = history,
             memoryContext = memoryContext,
             systemPrompt = systemPrompt,
+            temperature = settingsRepository.getLocalAiTemperature(),
+            contextSize = settingsRepository.getLocalAiContextSize(),
             onDelta = onDelta
         )
         return result.map { text ->
             AiReply(
                 text = text,
                 provider = AiProvider.LOCAL,
-                model = settingsRepository.getModel(AiProvider.LOCAL).ifBlank { AiProvider.LOCAL.defaultModel }
+                model = manager.modelDisplayName.ifBlank {
+                    settingsRepository.getModel(AiProvider.LOCAL).ifBlank { AiProvider.LOCAL.defaultModel }
+                }
             )
         }
     }

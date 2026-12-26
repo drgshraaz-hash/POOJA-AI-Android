@@ -243,6 +243,10 @@ class PoojaAssistantService : Service(), RecognitionListener {
         try { voice.shutdown() } catch (e: Exception) {}
         try { destroyRecognizer() } catch (e: Exception) {}
         unregisterConnectivity()
+        if (::localAiManager.isInitialized) {
+            try { localAiManager.cancel() } catch (ignored: Exception) {}
+            try { localAiManager.close() } catch (ignored: Exception) {}
+        }
         serviceScope.cancel()
         PoojaAssistantState.recognitionActive = false
         if (PoojaAssistantState.serviceActive) {
@@ -1104,6 +1108,10 @@ class PoojaAssistantService : Service(), RecognitionListener {
         // Stop real TTS playback too so a Listen press / standby / wake switch
         // during speech cannot leave audio and lip-sync running.
         try { voice.stop() } catch (e: Exception) {}
+        // Abort any in-flight on-device llama.cpp generation on interrupt.
+        if (::localAiManager.isInitialized) {
+            try { localAiManager.cancel() } catch (e: Exception) {}
+        }
     }
 
     private fun handleBargeIn() {

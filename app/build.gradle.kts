@@ -4,6 +4,15 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+// Real llama.cpp is normally prebuilt into app/src/main/jniLibs/arm64-v8a by
+// scripts/build-llama-android.sh (works with Termux clang, no NDK needed).
+// Optionally rebuild from llama.cpp source with the Android NDK:
+//   ./gradlew assembleDebug -PenableNativeLlamaBuild=true -PllamaCppDir=/path/to/llama.cpp
+val enableNativeLlamaBuild = (project.findProperty("enableNativeLlamaBuild") as String?)
+    ?.toBooleanStrictOrNull() ?: false
+val llamaCppDir = (project.findProperty("llamaCppDir") as String?)
+    ?: file("src/main/cpp/llama.cpp").absolutePath
+
 android {
     namespace = "com.pooja.ai"
     compileSdk = 34
@@ -12,12 +21,23 @@ android {
         applicationId = "com.pooja.ai"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "5.3.0"
+        versionCode = 11
+        versionName = "5.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+        if (enableNativeLlamaBuild) {
+            externalNativeBuild {
+                cmake {
+                    arguments += "-DLLAMA_CPP_DIR=$llamaCppDir"
+                    cppFlags += listOf("-O3", "-std=c++17")
+                }
+            }
         }
     }
 
@@ -46,6 +66,16 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+    if (enableNativeLlamaBuild) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+            }
         }
     }
 }

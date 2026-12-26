@@ -19,6 +19,7 @@ import com.pooja.ai.data.settings.Personality
 import com.pooja.ai.data.localai.LocalAiManager
 import com.pooja.ai.data.localai.LocalAiPolicy
 import com.pooja.ai.data.localai.LocalAiStatus
+import com.pooja.ai.data.localai.RecommendedLocalModel
 import com.pooja.ai.data.settings.SettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -122,6 +123,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     var localAiFeedback by mutableStateOf("")
         private set
+
+    var localTemperature by mutableStateOf(repository.getLocalAiTemperature())
+        private set
+
+    var localContextSize by mutableStateOf(repository.getLocalAiContextSize())
+        private set
+
+    val recommendedLocalModels: List<RecommendedLocalModel>
+        get() = localAiManager.recommendedModels()
 
     // Legacy 3D avatar setting (rollback/experimental only; active avatar is 2D)
     var avatar3DEnabled by mutableStateOf(repository.isAvatar3DEnabled())
@@ -543,11 +553,38 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         refreshLocalAiStatus()
     }
 
-    fun deleteLocalModel() {
+    fun deleteLocalModel(id: String? = null) {
         if (localAiBusy) cancelLocalAiTask()
-        val removed = localAiManager.deleteModel()
+        val removed = if (id == null) localAiManager.deleteModel() else localAiManager.deleteModel(id)
         localAiFeedback = if (removed) "Local GGUF model delete कर दिया गया।" else "कोई installed model नहीं मिला।"
         refreshLocalAiStatus()
+    }
+
+    fun switchLocalModel(id: String) {
+        if (localAiBusy) return
+        localAiManager.switchModel(id).fold(
+            onSuccess = { message -> localAiFeedback = message },
+            onFailure = { error -> localAiFeedback = error.localizedMessage ?: "Model switch नहीं हो सका।" }
+        )
+        refreshLocalAiStatus()
+        updateProviderState(AiProvider.LOCAL) { it.copy(statusMessage = localAiFeedback) }
+    }
+
+    fun updateLocalTemperature(value: Float) {
+        val clamped = value.coerceIn(0f, 1.5f)
+        localTemperature = clamped
+        repository.setLocalAiTemperature(clamped)
+    }
+
+    fun updateLocalContextSize(size: Int) {
+        val normalized = if (size in SettingsRepository.LOCAL_AI_CONTEXT_SIZES) size else 2048
+        localContextSize = normalized
+        repository.setLocalAiContextSize(normalized)
+    }
+
+    override fun onCleared() {
+        try { localAiManager.close() } catch (ignored: Exception) {}
+        super.onCleared()
     }
 
     fun updateWebSearchEnabled(enabled: Boolean) {

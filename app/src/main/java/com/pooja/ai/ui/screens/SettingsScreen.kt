@@ -40,6 +40,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pooja.ai.assistant.AssistantLauncher
 import com.pooja.ai.data.localai.LocalAiPolicy
 import com.pooja.ai.data.localai.LocalAiStatus
+import com.pooja.ai.data.localai.RecommendedLocalModel
 import com.pooja.ai.data.settings.AiProvider
 import com.pooja.ai.data.settings.AvatarQuality
 import com.pooja.ai.data.settings.PersonaMode
@@ -260,8 +261,18 @@ fun SettingsScreen(
                     feedback = settingsViewModel.localAiFeedback,
                     downloadUrl = localDownloadUrl,
                     downloadSha = localDownloadSha,
+                    localTemperature = settingsViewModel.localTemperature,
+                    localContextSize = settingsViewModel.localContextSize,
+                    recommendedModels = settingsViewModel.recommendedLocalModels,
                     onDownloadUrlChange = { localDownloadUrl = it },
                     onDownloadShaChange = { localDownloadSha = it },
+                    onTemperatureChange = { settingsViewModel.updateLocalTemperature(it) },
+                    onContextSizeChange = { settingsViewModel.updateLocalContextSize(it) },
+                    onPickRecommended = { rec ->
+                        localDownloadUrl = rec.url
+                        localDownloadSha = rec.sha256
+                        feedback = "${rec.displayName} का URL/SHA भर दिया गया — अब Download Model दबाएँ (कोई auto-download नहीं होता)।"
+                    },
                     onActivate = { settingsViewModel.activateProvider(AiProvider.LOCAL) },
                     onPreferLocal = { settingsViewModel.updatePreferLocalAi(it) },
                     onLocalOnly = {
@@ -278,6 +289,8 @@ fun SettingsScreen(
                     onDownload = { settingsViewModel.downloadLocalModel(localDownloadUrl, localDownloadSha) },
                     onCancel = { settingsViewModel.cancelLocalAiTask() },
                     onDelete = { settingsViewModel.deleteLocalModel() },
+                    onDeleteModel = { settingsViewModel.deleteLocalModel(it) },
+                    onSwitchModel = { settingsViewModel.switchLocalModel(it) },
                     onRefresh = { settingsViewModel.refreshLocalAiStatus() }
                 )
 
@@ -653,7 +666,7 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Offline Speech Model: यह ऐप Android के On-device Speech Recognizer (API 31+) और EXTRA_PREFER_OFFLINE का उपयोग करता है। भरोसेमंद ऑफलाइन पहचान के लिए फोन की Settings > Google > Voice & Input / Speech में Hindi offline speech model डाउनलोड करें।\n\nOffline AI Model: इस बिल्ड में अलग से कोई बड़ा Local LLM डाउनलोड नहीं होता (फ़ोन की जगह/परफ़ॉर्मेंस और विश्वसनीयता के कारण)। इंटरनेट बंद होने पर बिल्ट-इन Offline Phone Commands और बेसिक बातचीत काम करती है — पूरी AI बातचीत के लिए इंटरनेट चालू करें। ऑफलाइन में कोई नकली/गढ़ा हुआ जवाब नहीं दिया जाता।",
+                        text = "Offline Speech Model: यह ऐप Android के On-device Speech Recognizer (API 31+) और EXTRA_PREFER_OFFLINE का उपयोग करता है। भरोसेमंद ऑफलाइन पहचान के लिए फोन की Settings > Google > Voice & Input / Speech में Hindi offline speech model डाउनलोड करें।\n\nOffline AI Model: Real llama.cpp native engine (libdream_llama.so, arm64-v8a) इस APK में bundled है, लेकिन बड़ी GGUF model फ़ाइल APK में नहीं रखी जाती। Settings → DREAM Personal AI में अपनी पसंद की compatible GGUF model import करें या recommended model manually download करें (कोई auto-download नहीं)। Model तैयार होने पर LOCAL / Auto-local / Local AI Only बिना internet असली on-device जवाब देते हैं; model न होने पर साफ़ कारण बताया जाता है — कोई नकली/गढ़ा हुआ जवाब नहीं।",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 10.sp
                     )
@@ -1750,8 +1763,14 @@ private fun LocalAiCard(
     feedback: String,
     downloadUrl: String,
     downloadSha: String,
+    localTemperature: Float,
+    localContextSize: Int,
+    recommendedModels: List<RecommendedLocalModel>,
     onDownloadUrlChange: (String) -> Unit,
     onDownloadShaChange: (String) -> Unit,
+    onTemperatureChange: (Float) -> Unit,
+    onContextSizeChange: (Int) -> Unit,
+    onPickRecommended: (RecommendedLocalModel) -> Unit,
     onActivate: () -> Unit,
     onPreferLocal: (Boolean) -> Unit,
     onLocalOnly: (Boolean) -> Unit,
@@ -1759,6 +1778,8 @@ private fun LocalAiCard(
     onDownload: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
+    onDeleteModel: (String) -> Unit,
+    onSwitchModel: (String) -> Unit,
     onRefresh: () -> Unit
 ) {
     val ready = status?.ready == true
@@ -1862,6 +1883,107 @@ private fun LocalAiCard(
             }
         }
 
+        val models = status?.models.orEmpty()
+        if (models.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Installed GGUF Models (${models.size})",
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            models.forEach { model ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = model.displayName + if (model.active) " • Active" else "",
+                            color = if (model.active) accent else MaterialTheme.colorScheme.onBackground,
+                            fontSize = 11.sp,
+                            fontWeight = if (model.active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = LocalAiPolicy.formatBytes(model.sizeBytes) +
+                                if (model.valid) " • GGUF valid" else " • ${model.validationError ?: "invalid"}",
+                            color = if (model.valid) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                            fontSize = 9.sp
+                        )
+                    }
+                    if (!model.active) {
+                        TextButton(
+                            onClick = { onSwitchModel(model.id) },
+                            enabled = !busy && model.valid,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("Use", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    IconButton(
+                        onClick = { onDeleteModel(model.id) },
+                        enabled = !busy,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete ${model.displayName}",
+                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Local Inference Settings",
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = "Temperature: ${"%.2f".format(localTemperature)} (0 = सटीक, ज़्यादा = रचनात्मक)",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 10.sp
+        )
+        Slider(
+            value = localTemperature,
+            onValueChange = onTemperatureChange,
+            valueRange = 0f..1.5f,
+            steps = 14,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            text = "Context Length (tokens)",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 10.sp
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(1024, 2048, 4096).forEach { size ->
+                SelectablePill(
+                    text = "$size",
+                    selected = localContextSize == size,
+                    onClick = { onContextSizeChange(size) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
         Spacer(modifier = Modifier.height(10.dp))
         ToggleRow(
             title = "Auto Mode में Local पहले",
@@ -1905,6 +2027,38 @@ private fun LocalAiCard(
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
             ) {
                 Text("Model Delete", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Recommended GGUF Models (manual download only — कोई auto-download नहीं)",
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        recommendedModels.forEach { model ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                    .clickable(enabled = !busy) { onPickRecommended(model) }
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = "${model.displayName} • ${model.quant}",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = model.note,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 9.sp,
+                    lineHeight = 12.sp
+                )
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
@@ -1981,7 +2135,7 @@ private fun LocalAiCard(
         }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Model फ़ाइल सिर्फ़ ऐप की private storage में रहती है। GGUF magic, size (1 MB–8 GB), SHA-256 (दिए हो तो), खाली RAM (model + ~1/3 ≈ + 512 MB headroom) और storage (+256 MB headroom) असली device values से जाँचे जाते हैं। Native engine libdream_llama.so इस APK में bundled नहीं है (NDK wrapper उपलब्ध नहीं), इसलिए अभी generation साफ़ कारण बताकर रुकेगी — कोई नकली local जवाब नहीं।",
+            text = "Model फ़ाइल सिर्फ़ ऐप की private storage में रहती है। GGUF magic, size (1 MB–8 GB), SHA-256 (दिए हो तो), खाली RAM (model + ~20% + 384 MB headroom) और storage (+256 MB headroom) असली device values से जाँचे जाते हैं। Real llama.cpp engine (libdream_llama.so, arm64-v8a) इस APK में bundled है; generation background thread पर चलती है, tokens stream होते हैं और Stop पर native inference रद्द होती है।",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 10.sp,
             lineHeight = 14.sp

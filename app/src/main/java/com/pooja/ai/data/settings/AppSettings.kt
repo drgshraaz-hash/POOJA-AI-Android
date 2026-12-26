@@ -348,6 +348,25 @@ class SettingsRepository(context: Context) {
         prefs.edit().putBoolean(KEY_LOCAL_AI_ONLY, enabled).apply()
     }
 
+    /** Local inference sampling temperature (0 = deterministic, up to 1.5). */
+    fun getLocalAiTemperature(): Float =
+        prefs.getFloat(KEY_LOCAL_AI_TEMPERATURE, 0.7f).coerceIn(0f, 1.5f)
+
+    fun setLocalAiTemperature(value: Float) {
+        prefs.edit().putFloat(KEY_LOCAL_AI_TEMPERATURE, value.coerceIn(0f, 1.5f)).apply()
+    }
+
+    /** Local llama.cpp context window in tokens: 1024, 2048 (default) or 4096. */
+    fun getLocalAiContextSize(): Int {
+        val size = prefs.getInt(KEY_LOCAL_AI_CONTEXT_SIZE, 2048)
+        return if (size in LOCAL_AI_CONTEXT_SIZES) size else 2048
+    }
+
+    fun setLocalAiContextSize(size: Int) {
+        val normalized = if (size in LOCAL_AI_CONTEXT_SIZES) size else 2048
+        prefs.edit().putInt(KEY_LOCAL_AI_CONTEXT_SIZE, normalized).apply()
+    }
+
     fun isWebSearchEnabled(): Boolean = prefs.getBoolean(KEY_WEB_SEARCH, true)
 
     fun setWebSearchEnabled(enabled: Boolean) {
@@ -415,6 +434,7 @@ class SettingsRepository(context: Context) {
         const val DEFAULT_CUSTOM_BASE_URL = "https://api.openai.com/v1"
         const val MIN_AVATAR_INTENSITY = 0.4f
         const val MAX_AVATAR_INTENSITY = 1.6f
+        val LOCAL_AI_CONTEXT_SIZES = listOf(1024, 2048, 4096)
 
         private val LEGACY_MODEL_IDS = setOf(
             "gemini-2.5-flash",
@@ -444,6 +464,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_PREFER_LOCAL_AI = "prefer_local_ai"
         private const val KEY_LOCAL_AI_ONLY = "local_ai_only"
         private const val KEY_WEB_SEARCH = "web_search_enabled"
+        private const val KEY_LOCAL_AI_TEMPERATURE = "local_ai_temperature"
+        private const val KEY_LOCAL_AI_CONTEXT_SIZE = "local_ai_context_size"
         private const val KEY_ACTIVE_CONVERSATION = "active_conversation_id"
         private const val KEY_AVATAR_3D_ENABLED = "avatar_3d_enabled"
         private const val KEY_AVATAR_LEGACY_3D_ENABLED = "avatar_legacy_3d_experimental"

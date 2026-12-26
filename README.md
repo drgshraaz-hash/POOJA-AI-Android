@@ -2,12 +2,23 @@
 
 DREAM AI is an offline-first Android voice assistant and AI chat app built with Kotlin, Jetpack Compose, Room, a foreground speech service, and an on-device layered 2D illustrated avatar rendered directly in Compose Canvas (the previous Three.js/WebGL 3D avatar remains bundled behind a default-OFF experimental rollback toggle). The visible app brand is DREAM AI; internal package IDs (`com.pooja.ai`), database identifiers and the bundled `pooja_avatar.glb` asset path are kept unchanged for upgrade compatibility.
 
-Current app version: **5.3.0 (layered 2D avatar redesign)**
+Current app version: **5.4.0 (real offline AI brain — llama.cpp on-device inference)**
 
 - Repository: <https://github.com/drgshraaz-hash/POOJA-AI-Android>
 - Releases / APK downloads: <https://github.com/drgshraaz-hash/POOJA-AI-Android/releases>
 
 ## Features
+
+### Offline AI Brain — real on-device llama.cpp (v5.4.0)
+- **Real native engine, not a mock:** `app/src/main/jniLibs/arm64-v8a/libdream_llama.so` bundles llama.cpp (commit `525dba5653262812d0a607e9ef1d81a9c74a2fee`, Dec 2026) + ggml built for Android arm64-v8a with `-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16` and `-fPIC`, linked with `app/src/main/cpp/llama_jni.cpp` and the Termux/Android `libc++_shared.so`. Sources, CMake project and reproducible build script are under `app/src/main/cpp/` and `scripts/build-llama-android.sh`.
+- **Streaming local conversation:** `LlamaCppEngine` performs real token generation off the main thread through JNI, streams UTF-8-safe tokens to the chat UI, supports Stop/cancel through llama.cpp's abort callback, and frees native model/context memory after every request. Hindi/Hinglish ChatML prompts and Devanagari/emoji output are supported.
+- **GGUF model manager:** import from Android storage (SAF), manual download from direct URLs with progress/cancel, optional SHA-256 verification, GGUF magic/size validation, real RAM/storage preflight checks, model list with name/size/status, switch active model, and delete. Files stay in app-private storage. Models are **never auto-downloaded** and no multi-gigabyte model is bundled in the APK.
+- **Curated manual presets:** Qwen 2.5 1.5B Instruct (Q4_K_M, ~1.04 GB, SHA-256 `6a1a2eb6…9407e`), Qwen 3 1.7B (Q4_K_M, ~1.03 GB, SHA-256 `b139949c…1897`), and Qwen 2.5 0.5B Instruct (Q4_K_M, ~469 MB, SHA-256 `74a4da8c…a9db`). Tapping a preset only fills the URL/SHA fields; the user explicitly starts the download.
+- **Inference settings:** temperature (0–1.5) and context length (1024 / 2048 / 4096 tokens) persisted in Settings.
+- **Routing modes:** `LOCAL` (DREAM Personal AI only), `CLOUD` (Gemini/DeepSeek/Custom), `AUTO` (local first when ready, then configured cloud fallback only if nothing was streamed yet), and the **Local AI Only** privacy lock that blocks all cloud and web-search requests and refuses attachments.
+- **Persistent memory:** existing Room memory store keeps explicit user memories and preferences, passes saved memory context to local replies, supports memory search, and searches previous conversations; reminders can also be saved from assistant chat. Memory backup/restore remains available. The model never claims to remember unsaved facts.
+- **Voice integration:** local replies feed the existing Android TTS female Hindi voice, speech recognition and avatar states (listening → thinking → speaking); mic/listen/standby interrupts cancel an in-flight local generation.
+- **Verified on a real Android arm64 device:** exact APK-packaged `libdream_llama.so` loaded and ran genuine Qwen2.5 GGUF inference (English, Devanagari Hindi, model switch, and in-flight cancel). See [`docs/OFFLINE_AI_BRAIN_REPORT.md`](docs/OFFLINE_AI_BRAIN_REPORT.md).
 
 ### AI chat and voice assistant
 - Google Gemini, DeepSeek, and a custom OpenAI-compatible provider, with Auto Mode fallback routing or an explicitly selected provider.
@@ -82,6 +93,27 @@ sdk.dir=/absolute/path/to/Android/Sdk
 
 HTML/XML reports are written under `app/build/reports/tests/` and `app/build/test-results/`.
 
+### Build the native local AI engine (optional — prebuilt in repo)
+
+Prebuilt `app/src/main/jniLibs/arm64-v8a/libdream_llama.so` and `libc++_shared.so` are committed so a normal Gradle build needs no NDK. To rebuild from llama.cpp source on ARM64 Termux (clang, CMake):
+
+```bash
+LLAMA_CPP_DIR=/path/to/llama.cpp bash scripts/build-llama-android.sh
+```
+
+The script clones llama.cpp at the pinned commit if missing, builds static PIC libraries, links the JNI wrapper with `-llog -lm -ldl -lc++_shared`, and copies the resulting `.so` plus `libc++_shared.so` into `app/src/main/jniLibs/arm64-v8a/`. With an Android NDK installed you can instead run `./gradlew assembleDebug -PenableNativeLlamaBuild=true -PllamaCppDir=/path/to/llama.cpp` (requires NDK/CMake; the checked-in jniLibs remain the default).
+
+### Verify real on-device inference (ARM64)
+
+```bash
+LD_LIBRARY_PATH="$PWD/app/src/main/jniLibs/arm64-v8a:/data/data/com.termux/files/usr/lib" \
+  python3 scripts/verify-local-inference.py \
+  --model1 /path/to/qwen2.5-1.5b-instruct-q4_k_m.gguf \
+  --model2 /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf
+```
+
+This loads the exact packaged `.so`, runs real llama.cpp generation with a GGUF model, checks Devanagari Hindi output, switches models, and verifies in-flight cancellation.
+
 ### Build the debug APK
 
 ```bash
@@ -140,6 +172,7 @@ The app requests only permissions needed for its features, at runtime where requ
 
 ## Known limitations
 
+- No GGUF model is bundled in the APK (keeps the APK small and lets users choose a model for their RAM); DREAM Personal AI requires importing/downloading a compatible GGUF in Settings before it is ready. Native inference was verified on a real Android 12 arm64 device using the exact APK-packaged library and downloaded Qwen2.5 GGUF models; adb/instrumentation UI automation was not available in this environment, so Compose UI flows, SAF picker, TTS audio, microphone/speech recognizer and runtime permission dialogs still need manual device validation.
 - On-device behavior (real WebView/WebGL rendering, installed TTS voice quality, runtime permission dialogs, actual call intents, torch and app launches) must be verified on a physical Android device or emulator; automated tests cannot cover hardware, installed engines, or Android system dialogs.
 - Lip-sync uses real synthesized PCM amplitude when `synthesizeToFile` + `AudioTrack` are available on the device; engines that cannot synthesize to file fall back to text-timed visemes driven by real TTS start/range/done events. Both paths only animate during real playback events.
 - Android TTS voice metadata varies by engine and does not reliably expose gender, so default Indian-female selection uses locale/name heuristics while the Settings voice selector lists real installed voices.
