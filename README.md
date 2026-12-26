@@ -2,7 +2,7 @@
 
 DREAM AI is an offline-first Android voice assistant and AI chat app built with Kotlin, Jetpack Compose, Room, a foreground speech service, and an on-device layered 2D illustrated avatar rendered directly in Compose Canvas (the previous Three.js/WebGL 3D avatar remains bundled behind a default-OFF experimental rollback toggle). The visible app brand is DREAM AI; internal package IDs (`com.pooja.ai`), database identifiers and the bundled `pooja_avatar.glb` asset path are kept unchanged for upgrade compatibility.
 
-Current app version: **5.4.0 (real offline AI brain — llama.cpp on-device inference)**
+Current app version: **5.4.0 (real offline AI brain — llama.cpp on-device inference)** — release: <https://github.com/drgshraaz-hash/POOJA-AI-Android/releases/tag/v5.4.0-offline-ai-brain>
 
 - Repository: <https://github.com/drgshraaz-hash/POOJA-AI-Android>
 - Releases / APK downloads: <https://github.com/drgshraaz-hash/POOJA-AI-Android/releases>

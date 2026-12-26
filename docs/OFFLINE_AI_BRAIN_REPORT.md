@@ -126,4 +126,10 @@ Result: **BUILD SUCCESSFUL**.
 - Local APK path: `app/build/outputs/apk/debug/app-debug.apk` (debug-signed).
 - On a phone: copy the APK, allow "Install unknown apps" for the file manager/browser when prompted, and open it. Or with adb on a host: `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
 - On first launch: open **Settings → DREAM Personal AI**, choose a recommended GGUF preset (fills URL and SHA-256) and tap **Download Model** (or **Import Model** a local `.gguf`), wait for validation/status to show **Ready**, then select **DREAM Personal AI** or use **Auto Mode** / **Local AI Only**. No model is downloaded automatically.
-- GitHub Release: tag/release artifact named `DREAM-AI.apk` (same debug-signed APK), URL published from the `v5.4.0-offline-ai-brain` tag. Do not commit API keys or keystores.
+- GitHub Release: <https://github.com/drgshraaz-hash/POOJA-AI-Android/releases/tag/v5.4.0-offline-ai-brain> (asset `DREAM-AI.apk`).
+  - Release asset size: 32,243,335 bytes
+  - Release asset SHA-256: `84d7a1d0d1a6b2a91354a5fb238fead20c6b5c45aea3d6ccabd7987273b090cc`
+  - The release workflow (`gh run 51903025148`, `Build POOJA AI Android App`) completed **success** with avatar tests, JVM unit tests, debug APK build, artifact upload and release publishing.
+  - `lib/arm64-v8a/libdream_llama.so` inside the published release asset is byte-identical to the local APK/`jniLibs` copy verified on-device (SHA-256 `4d764a25509928f5dd191440e91c110df6928de36dce3beaaddffea5a4223941`); `libc++_shared.so` SHA-256 `05bef9d3901910c3ff8ab450b03bc8b28383d363a2290f2f7b9aed7331ea6ff7`.
+  - Release asset differs from the local APK only in APK signing/build timestamps (CI rebuild), hence the different whole-APK SHA-256; `versionCode 11 / versionName 5.4.0` confirmed in both.
+- Do not commit API keys or keystores.
